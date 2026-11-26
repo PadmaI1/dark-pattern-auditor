@@ -1,0 +1,41 @@
+# Local secrets and machine settings
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.agents/
+.codex/
+.direnv/
+
+# Python environments, caches and build products
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+wheels/
+*.egg-info/
+
+# Local evaluation and diagnostic artifacts
+/chroma_db/
+/benchmark_runs/
+/evaluation/heldout-freeze.json
+/diagnostics/
+/checkout-validation*.json
+/checkout-*-validation*.json
+/checkout-*-trace*.json
+/trace-checkout*.json
+*.log

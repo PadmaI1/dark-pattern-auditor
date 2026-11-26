@@ -1,0 +1,28 @@
+[project]
+name = "dark-pattern-auditor"
+version = "0.1.0"
+description = "Evidence-grounded screening for potential dark patterns in interface text and screenshot journeys."
+readme = "README.md"
+authors = [
+    { name = "Padma Iyer" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "langchain-chroma>=1.2.0",
+    "langchain-core>=1.8.5",
+    "langchain-google-genai>=4.5.3",
+    "pillow>=13.0.0",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+    "streamlit>=1.68",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.23,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
