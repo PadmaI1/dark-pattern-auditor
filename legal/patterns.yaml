@@ -197,3 +197,119 @@
     - Additional purchase required to use an already paid service
 
 
+- id: disguised_advertisement
+  name: Disguised Advertisement
+  clause: "Annexure 1, Item 9"
+
+  definition: |
+    Disguised advertisement means a practice of posing, masking advertisements as other types of content such as user generated content or news articles or false advertisements, which are designed to blend in with the rest of an interface in order to trick customers into clicking on them.
+
+  additional_provisions:
+    - |
+      For the purposes of this paragraph, the expression “disguised advertisement” shall also include misleading advertisement as defined in clause 2(28) of the Act and the “Guidelines for Prevention of Misleading Advertisements and Endorsements for Misleading Advertisements, 2022” shall also be applicable to it.
+    - |
+      In relation to content posted by a seller or an advertiser on a platform, the responsibility of making the disclosure that such content is an advertisement shall be on such seller or advertiser.
+
+  illustrations: []
+
+  signals:
+    - Advertisement presented as ordinary content
+    - Sponsored content without clear disclosure
+    - Promotional material disguised as user-generated content
+    - Advertisements designed to resemble editorial content
+
+
+- id: nagging
+  name: Nagging
+  clause: "Annexure 1, Item 10"
+
+  definition: |
+    Nagging means a dark pattern practice due to which a user is disrupted and annoyed by repeated and persistent interactions, in the form of requests, information, options, or interruptions, to effectuate a transaction and make some commercial gains, unless specifically permitted by the user.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      websites asking a user to download their app, again and again;
+    - |
+      platforms asking users to give their phone numbers or other personal details for supposedly security purposes;
+    - |
+      constant request to turn on or accept notifications or cookies with no option to say “NO”.
+
+  signals:
+    - Repeated app download prompts
+    - Persistent requests for personal information
+    - Repeated notification permission prompts
+    - Repeated interruptions encouraging a transaction
+
+
+- id: trick_question
+  name: Trick Question
+  clause: "Annexure 1, Item 11"
+
+  definition: |
+    Trick Question means the deliberate use of confusing or vague language like confusing wording, double negatives, or other similar tricks, in order to misguide or misdirect a user from taking desired action or leading consumer to take a specific response or action.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      while giving a choice to opt, “Do you wish to opt out of receiving updates on our collection and discounts forever?” using phrases like, “Yes. I would like to receive updates” and “Not Now”, instead of the option, “Yes”.
+
+  signals:
+    - Confusing opt-in or opt-out wording
+    - Double negatives
+    - Ambiguous choice labels
+    - Wording that obscures the consequences of a choice
+
+
+- id: saas_billing
+  name: SaaS Billing
+  clause: "Annexure 1, Item 12"
+
+  definition: |
+    Saas billing refers to the process of generating and collecting payments from consumers on a recurring basis in a software as a service (SaaS) business model by exploiting positive acquisition loops in recurring subscriptions to get money from users as surreptitiously as possible.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      no notification is given to the user when free trial is converted to paid;
+    - |
+      silent recurring transactions whereby the user’s account is debited without being notified or simply stated auto-renewing monthly subscriptions without telling users;
+    - |
+      charging customers for features and services they don’t use;
+    - |
+      using shady credit card authorization practices to deceive consumers.
+
+  signals:
+    - Free trial converted to paid without notification
+    - Silent recurring transactions
+    - Undisclosed auto-renewal
+    - Charges for unused features or services
+    - Deceptive recurring payment authorization
+
+
+- id: rogue_malware
+  name: Rogue Malwares
+  clause: "Annexure 1, Item 13"
+
+  definition: |
+    Rogue Malwares means using a ransomware or scareware to mislead or trick user into believing there is a virus on their computer and aims to convince them to pay for a fake malware removal tool that actually installs malware on their computer.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      when a pirating website/app promises the consumer to provide free content (audio or audio-visual or others) but actually leads to an imbedded malware when the link is accessed;
+    - |
+      when consumers gain access to the content on pirated platforms but keep getting pop-ups that have advertisements on them which are imbedded with malware;
+    - |
+      when consumers are prompted to click on an advertisement or are automatically redirected to an advertisement, but instead find their personal filed locked up, followed by a demand to make a payment to regain access.
+
+  signals:
+    - Fake virus warnings
+    - Fake malware removal tools
+    - Scareware payment demands
+    - Malicious redirects or embedded malware
+    - Files locked with ransom demands
