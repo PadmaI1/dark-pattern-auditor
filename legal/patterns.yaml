@@ -1,0 +1,102 @@
+
+- id: false_urgency
+  name: False Urgency
+  clause: "Annexure 1, Item 1"
+
+  definition: |
+    False Urgency means falsely stating or implying the sense of urgency or scarcity so as to mislead a user into making an immediate purchase or taking an immediate action, which may lead to a purchase, including -
+    (i) showing false popularity of a product or service to manipulate user decision;
+    (ii) stating that quantities of a particular product or service are more limited than they actually are.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      presenting false data on high demand without appropriate context. For instance, “Only 2 rooms left! 30 others are looking at this right now”;
+    - |
+      falsely creating time-bound pressure to make a purchase, such as describing a sale as an ‘exclusive’ sale for a limited time only for a select group of users.
+
+  signals:
+    - False countdown timer
+    - Misleading scarcity claims
+    - Unsupported popularity claims
+
+
+- id: basket_sneaking
+  name: Basket Sneaking
+  clause: "Annexure 1, Item 2"
+
+  definition: |
+    Basket sneaking means inclusion of additional items such as products, services, payments to charity or donation at the time of checkout from a platform, without the consent of the user, such that the total amount payable by the user is more than the amount payable for the product or service chosen by the user.
+
+  additional_provisions:
+    - |
+      Provided that the addition of free samples or providing complimentary services or addition of necessary fees disclosed at the time of purchase, shall not be considered as basket sneaking.
+    - |
+      The term “necessary fees” means, the fees which is necessary to fulfill the completion of the order such as delivery charges, gift wrapping, additional taxes on the product charged by the government or any other charges which are explicitly disclosed to the consumer at the time of purchase.
+
+  illustrations:
+    - |
+      automatic addition of paid ancillary services with a pre-ticked box or otherwise to the cart when a consumer is purchasing a product or service;
+    - |
+      a user purchases a single salon service, but while checking out, a subscription to the salon service is automatically added;
+    - |
+      automatically adding travel insurance while a user purchases a flight ticket.
+
+  signals:
+    - Pre-selected paid add-on
+    - Automatically added donation
+    - Unconsented additional service
+
+
+- id: confirm_shaming
+  name: Confirm Shaming
+  clause: "Annexure 1, Item 3"
+
+  definition: |
+    Confirm shaming means using a phrase, video, audio or any other means to create a sense of fear or shame or ridicule or guilt in the mind of the user so as to nudge the user to act in a certain way that results in the user purchasing a product or service from the platform or continuing a subscription of a service, primarily for the purpose of making commercial gains by subverting consumer choice.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      a platform for booking flight tickets using the phrase “I will stay unsecured”, when a user does not include insurance in their cart;
+    - |
+      a platform that adds a charity in the basket without user’s consent and uses a phrase such as “charity is for rich, I don’t care” when a user prefers to opt out of contributing towards charity.
+
+  signals:
+    - Guilt-inducing opt-out wording
+    - Shaming users who decline an offer
+    - Fear-based messages encouraging a purchase
+
+
+- id: forced_action
+  name: Forced Action
+  clause: "Annexure 1, Item 4"
+
+  definition: |
+    Forced action means forcing a user into taking an action that would require the user to buy any additional goods or subscribe or sign up for an unrelated service or share personal information in order to buy or subscribe to the product or service originally intended by the user.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      prohibiting a user from continuing with the use of product or service for the consideration originally paid and contracted for, unless they upgrade for a higher rate or fees;
+    - |
+      forcing a user to subscribe to a newsletter in order to purchase a product;
+    - |
+      forcing a user to download an unintended or unrelated separate app to access a service originally advertised on another app;
+    - |
+      forcing a user to share personal information linked with Aadhar or credit card, even when such details are not necessary for making the intended purchase;
+    - |
+      forcing a user to share details of his contacts or social networks in order to access products or services purchased or intended to be purchased by the user;
+    - |
+      making it difficult for consumers to understand and alter their privacy settings, thereby encouraging them to give more personal information than they mean to while making the intended purchase.
+
+  signals:
+    - Mandatory unrelated newsletter subscription
+    - Forced app download
+    - Unnecessary personal information requirement
+    - Forced upgrade to access an already purchased service
+
+
