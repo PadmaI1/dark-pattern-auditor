@@ -100,3 +100,100 @@
     - Forced upgrade to access an already purchased service
 
 
+- id: subscription_trap
+  name: Subscription Trap
+  clause: "Annexure 1, Item 5"
+
+  definition: |
+    Subscription trap means the process of:
+    (i) making cancellation of a paid subscription impossible or a complex and lengthy process; or
+    (ii) hiding the cancellation option for a subscription; or
+    (iii) forcing a user to provide payment details or authorization for auto debits for availing a free subscription; or
+    (iv) making the instructions related to cancellation of subscription ambiguous, latent, confusing, cumbersome.
+
+  additional_provisions: []
+
+  illustrations: []
+
+  signals:
+    - Hidden cancellation option
+    - Excessively complicated cancellation process
+    - Payment details required for a free subscription
+    - Ambiguous cancellation instructions
+
+
+- id: interface_interference
+  name: Interface Interference
+  clause: "Annexure 1, Item 6"
+
+  definition: |
+    Interface interference means a design element that manipulates the user interface in ways that (a) highlights certain specific information; and (b) obscures other relevant information relative to the other information; to misdirect a user from taking an action as desired.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      designing a light colored option for selecting “No” in response to a pop-up asking a user if they wish to make a purchase or concealing the cancellation symbol in tiny font or changing the meaning of key symbols to mean the opposite;
+    - |
+      a ‘X’ icon on the top-right corner of a pop-up screen leading to opening-up of another advertisement rather than closing it;
+    - |
+      designing a virtually less prominent option for selecting “No” in response to a pop-up asking a user if they wish to make a purchase.
+
+  signals:
+    - Visually obscured decline option
+    - Hidden cancellation control
+    - Misleading close button
+    - Unequal visual prominence of choices
+
+
+- id: bait_and_switch
+  name: Bait and Switch
+  clause: "Annexure 1, Item 7"
+
+  definition: |
+    Bait and switch means the practice of advertising a particular outcome based on the user’s action but deceptively serving an alternate outcome.
+
+  additional_provisions: []
+
+  illustrations:
+    - |
+      a seller offers a quality product at a cheap price but when the consumer is about to pay or buy, the seller states that the product is no longer available and instead offers a similar looking product but more expensive;
+    - |
+      a product is unavailable but is falsely shown as available to lure the consumer to move it to the shopping cart. Once the consumer moves it to the shopping cart, it is revealed that the product is ‘out of stock’ and instead, a higher-priced product is now available.
+
+  signals:
+    - Advertised product replaced at checkout
+    - Unexpected substitution with a more expensive product
+    - Misleading product availability
+
+
+- id: drip_pricing
+  name: Drip Pricing
+  clause: "Annexure 1, Item 8"
+
+  definition: |
+    Drip pricing means a practice whereby:
+    (i) elements of prices are not revealed upfront or are revealed surreptitiously within the user experience; or
+    (ii) revealing the price post-confirmation of purchase, i.e. charging an amount higher than the amount disclosed at the time of checkout; or
+    (iii) a product or service is advertised as free without appropriate disclosure of the fact that the continuation of use requires in-app purchase; or
+    (iv) a user is prevented from availing a service which is already paid for unless something additional is purchased.
+
+  additional_provisions:
+    - |
+      A marketplace e-commerce entity shall not be liable for price fluctuations to the extent attributable to price changes by third party sellers or due to other factors beyond their control.
+
+  illustrations:
+    - |
+      A consumer is booking a flight, the online platform showcases the price as X at the checkout page, and when payment is being made, price Y (which is more than X) has been charged by the platform to the consumer;
+    - |
+      A consumer has downloaded a mobile application for playing chess, which was advertised as ‘play chess for free’. However, after 7 days, the app asked for a payment to continue playing chess. The fact that the free version of the game is available only for a limited time, i.e., 7 days in this case, was not disclosed to the consumer at the time of downloading the mobile application;
+    - |
+      A consumer has purchased a gym membership. In order to actually use the gym, the user must purchase special shoes/boxing gloves from the gym, and the same was not displayed at the time of offering the gym membership.
+
+  signals:
+    - Additional charges revealed late
+    - Checkout price higher than previously disclosed price
+    - Free service with undisclosed paid continuation
+    - Additional purchase required to use an already paid service
+
+
