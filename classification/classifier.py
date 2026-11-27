@@ -230,3 +230,42 @@ Element to classify:
 {legal_context}
 """
 
+def apply_uncertainty_safeguards(result, input_type):
+    if input_type == "image":
+
+        updated_matches = []
+
+        for match in result.matches:
+
+            missing_evidence = list(dict.fromkeys(
+                match.missing_evidence + [
+                    "Independent verification of the "
+                    "extracted screenshot observations."
+                ]
+            ))
+
+            updated_match = match.model_copy(
+                update={
+                    "evidence_status": "requires_verification",
+
+                    "confidence": (
+                        "medium"
+                        if match.confidence == "high"
+                        else match.confidence
+                    ),
+
+                    "missing_evidence": missing_evidence
+                }
+            )
+
+            updated_matches.append(updated_match)
+
+        result = result.model_copy(update={"matches": updated_matches})
+
+    return result
+
+
+def classify_element(element, retrieved_documents, original_text, input_type="text"):
+    prompt = build_classification_prompt(element, format_legal_context(retrieved_documents), original_text, input_type)
+    client = image_structured_llm if input_type == "image" else structured_llm
+    return apply_uncertainty_safeguards(client.invoke(prompt), input_type)
