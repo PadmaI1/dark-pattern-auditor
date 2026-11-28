@@ -104,3 +104,134 @@ def test_validate_correct_groups(sample_findings):
 
     assert is_valid is True
 
+def test_merge_duplicate_findings(sample_findings):
+
+    result = DeduplicationResult(
+        groups=[
+            FindingGroup(
+                finding_ids=["F001"]
+            ),
+            FindingGroup(
+                finding_ids=["F002", "F003"]
+            )
+        ]
+    )
+
+    merged = merge_findings(
+        sample_findings,
+        result
+    )
+
+    assert len(merged) == 2
+
+    assert merged[1].pattern_id == "basket_sneaking"
+
+    assert [
+        item.content
+        for item in merged[1].evidence
+    ] == [
+        "Travel insurance: ₹199",
+        "[✓] Yes, protect my purchase."
+    ]
+
+    assert merged[1].confidence == "low"
+
+    assert merged[1].evidence_status == (
+        "requires_verification"
+    )
+
+@pytest.mark.parametrize(
+    "group_ids",
+    [
+        # Unknown finding ID
+        [["F001"], ["F002", "F003"], ["F999"]],
+
+        # Repeated finding ID
+        [["F001"], ["F002", "F003"], ["F002"]],
+
+        # Missing finding ID
+        [["F001"], ["F002"]],
+
+        # Mixed legal categories
+        [["F001", "F002"], ["F003"]],
+
+        # Empty group
+        [["F001"], ["F002", "F003"], []]
+    ],
+    ids=[
+        "unknown_id",
+        "repeated_id",
+        "missing_id",
+        "mixed_categories",
+        "empty_group"
+    ]
+)
+def test_validate_invalid_groups(
+    sample_findings,
+    group_ids
+):
+
+    result = DeduplicationResult(
+        groups=[
+            FindingGroup(finding_ids=ids)
+            for ids in group_ids
+        ]
+    )
+
+    is_valid = validate_groups(
+        sample_findings,
+        result
+    )
+
+    assert is_valid is False
+
+def test_merge_invalid_groups_fallback(sample_findings):
+
+    result = DeduplicationResult(
+        groups=[
+            FindingGroup(finding_ids=["F001"]),
+            FindingGroup(finding_ids=["F002"])
+        ]
+    )
+
+    merged = merge_findings(
+        sample_findings,
+        result
+    )
+
+    assert merged == sample_findings
+
+def test_reassign_finding_ids(sample_findings):
+
+    findings = [
+        sample_findings[0].model_copy(
+            update={"finding_id": "F001"}
+        ),
+        sample_findings[1].model_copy(
+            update={"finding_id": "F005"}
+        ),
+        sample_findings[2].model_copy(
+            update={"finding_id": "F008"}
+        )
+    ]
+
+    updated = reassign_finding_ids(findings)
+
+    assert [
+        finding.finding_id
+        for finding in updated
+    ] == ["F001", "F002", "F003"]
+
+    assert [
+        finding.finding_id
+        for finding in findings
+    ] == ["F001", "F005", "F008"]
+
+    for original, new in zip(findings, updated):
+
+        assert original.model_dump(
+            exclude={"finding_id"}
+        ) == new.model_dump(
+            exclude={"finding_id"}
+        )
+
