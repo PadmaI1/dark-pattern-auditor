@@ -210,3 +210,110 @@ CONFIDENCE_RANK = {
     "high": 3
 }
 
+def get_merged_confidence(findings):
+
+    return min(
+        (finding.confidence for finding in findings),
+        key=lambda confidence: CONFIDENCE_RANK[confidence]
+    )
+
+def get_merged_evidence_status(findings):
+
+    if any(
+        finding.evidence_status == "requires_verification"
+        for finding in findings
+    ):
+        return "requires_verification"
+
+    return "supported"
+
+def merge_group(findings):
+
+    if len(findings) == 1:
+        return findings[0]
+
+    first_finding = findings[0]
+
+    evidence = []
+    reasoning = []
+    missing_evidence = []
+
+    for finding in findings:
+
+        evidence.extend(finding.evidence)
+
+        reasoning.append(finding.reasoning)
+
+        missing_evidence.extend(
+            finding.missing_evidence
+        )
+
+    merged_finding = AuditFinding(
+        finding_id=first_finding.finding_id,
+        pattern_id=first_finding.pattern_id,
+        pattern_name=first_finding.pattern_name,
+        clause=first_finding.clause,
+
+        evidence=unique_evidence(evidence),
+
+        reasoning="\n\n".join(
+            unique_items(reasoning)
+        ),
+
+        confidence=get_merged_confidence(findings),
+
+        evidence_status=get_merged_evidence_status(
+            findings
+        ),
+
+        missing_evidence=unique_items(
+            missing_evidence
+        ),
+
+        suggested_fix=first_finding.suggested_fix
+    )
+
+    return merged_finding
+
+def merge_findings(findings, deduplication_result):
+
+    if not validate_groups(
+        findings,
+        deduplication_result
+    ):
+        return findings
+
+    findings_by_id = {
+        finding.finding_id: finding
+        for finding in findings
+    }
+
+    merged_findings = []
+
+    for group in deduplication_result.groups:
+
+        group_findings = [
+            findings_by_id[finding_id]
+            for finding_id in group.finding_ids
+        ]
+
+        merged_finding = merge_group(
+            group_findings
+        )
+
+        merged_findings.append(merged_finding)
+
+    return merged_findings
+
+def reassign_finding_ids(findings):
+
+    return [
+        finding.model_copy(
+            update={
+                "finding_id": f"F{index:03d}"
+            }
+        )
+        for index, finding in enumerate(
+            findings, start=1
+        )
+    ]
