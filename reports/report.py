@@ -104,3 +104,88 @@ def create_audit_evidence(element):
         )
     )
 
+def create_audit_findings(raw_findings):
+
+    audit_findings = []
+
+    for index, finding in enumerate(raw_findings, start=1):
+
+        element = finding["element"]
+        match = finding["match"]
+
+        audit_finding = AuditFinding(
+            finding_id=f"F{index:03d}",
+            pattern_id=match["pattern_id"],
+            pattern_name=match["pattern_name"],
+            clause=match["clause"],
+            evidence=[
+                create_audit_evidence(observation)
+                for observation in [element, *finding.get("supporting_evidence", ())]
+            ],
+            reasoning=match["reasoning"],
+            confidence=match["confidence"],
+            evidence_status=match["evidence_status"],
+            missing_evidence=match["missing_evidence"],
+            suggested_fix=get_suggested_fix(
+                match["pattern_id"]
+            )
+        )
+
+        audit_findings.append(audit_finding)
+
+    return audit_findings
+
+def create_audit_summary(
+    findings,
+    rejected_elements_count,
+    rejected_matches_count
+):
+
+    supported_count = sum(
+        1 for finding in findings
+        if finding.evidence_status == "supported"
+    )
+
+    verification_count = sum(
+        1 for finding in findings
+        if finding.evidence_status == "requires_verification"
+    )
+
+    unique_patterns = {
+        finding.pattern_id
+        for finding in findings
+    }
+
+    return AuditSummary(
+        total_findings=len(findings),
+        supported_findings=supported_count,
+        requires_verification=verification_count,
+        unique_patterns=len(unique_patterns),
+        rejected_elements=rejected_elements_count,
+        rejected_matches=rejected_matches_count
+    )
+
+def create_audit_report(
+    raw_findings,
+    rejected_elements_count,
+    rejected_matches_count,
+    input_type="text"
+):
+
+    findings = create_audit_findings(raw_findings)
+
+    summary = create_audit_summary(
+        findings,
+        rejected_elements_count,
+        rejected_matches_count
+    )
+
+    report = AuditReport(
+        report_id=str(uuid4()),
+        created_at=datetime.now(timezone.utc).isoformat(),
+        input_type=input_type,
+        summary=summary,
+        findings=findings
+    )
+
+    return report
