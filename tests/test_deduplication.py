@@ -235,3 +235,102 @@ def test_reassign_finding_ids(sample_findings):
             exclude={"finding_id"}
         )
 
+def test_summary_after_merging(sample_findings):
+
+    result = DeduplicationResult(
+        groups=[
+            FindingGroup(finding_ids=["F001"]),
+            FindingGroup(finding_ids=["F002", "F003"])
+        ]
+    )
+
+    merged = merge_findings(
+        sample_findings,
+        result
+    )
+
+    final_findings = reassign_finding_ids(
+        merged
+    )
+
+    summary = create_audit_summary(
+        findings=final_findings,
+        rejected_elements_count=0,
+        rejected_matches_count=0
+    )
+
+    assert summary.total_findings == 2
+
+    assert summary.supported_findings == 0
+
+    assert summary.requires_verification == 2
+
+    assert summary.unique_patterns == 2
+
+    assert summary.rejected_elements == 0
+
+    assert summary.rejected_matches == 0
+
+#we replace structured_llm with our fake FailingLLM object.
+def test_deduplication_api_failure(
+    sample_findings,
+    monkeypatch
+):
+
+    class FailingLLM:
+
+        def invoke(self, prompt):
+
+            raise RuntimeError(
+                "Simulated API failure"
+            )
+
+    monkeypatch.setattr(
+        deduplication,
+        "structured_llm",
+        FailingLLM()
+    )
+
+    result = deduplication.identify_duplicate_findings(
+        sample_findings
+    )
+
+    assert [
+        group.finding_ids
+        for group in result.groups
+    ] == [
+        ["F001"],
+        ["F002"],
+        ["F003"]
+    ]
+
+def test_unique_evidence_preserves_sources():
+
+    evidence_1 = AuditEvidence(
+        content="Insurance",
+        evidence_type="textual",
+        source_screen=2,
+        verification_method="model_extracted"
+    )
+
+    evidence_2 = AuditEvidence(
+        content="Insurance",
+        evidence_type="textual",
+        source_screen=3,
+        verification_method="model_extracted"
+    )
+
+    evidence_3 = evidence_1.model_copy()
+
+    result = unique_evidence([
+        evidence_1,
+        evidence_2,
+        evidence_3
+    ])
+
+    assert len(result) == 2
+
+    assert result == [
+        evidence_1,
+        evidence_2
+    ]
