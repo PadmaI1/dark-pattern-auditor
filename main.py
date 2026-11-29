@@ -144,3 +144,43 @@ def process_elements(
     return final_report
 
 
+@observe_audit
+def audit_text(text):
+
+    if not isinstance(text, str):
+
+        raise AuditError(
+            stage="input_validation",
+            message="Input must be a string."
+        )
+
+    if not text.strip():
+
+        raise AuditError(
+            stage="input_validation",
+            message="Input text cannot be empty."
+        )
+
+    try:
+
+        detection_result = stage_call("detection", detect_elements, text)
+
+    except Exception as error:
+
+        raise AuditError(
+            stage="detection",
+            message="Unable to detect suspicious elements."
+        ) from error
+
+    valid_elements, rejected_elements = stage_call("detection_validation", validate_evidence,
+        detection_result,
+        text
+    )
+
+    return process_elements(
+        valid_elements=valid_elements,
+        rejected_elements_count=len(rejected_elements),
+        context=text,
+        input_type="text"
+    )
+
