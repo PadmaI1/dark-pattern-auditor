@@ -184,3 +184,83 @@ def audit_text(text):
         input_type="text"
     )
 
+@observe_audit
+def audit_images(image_paths):
+
+    if not isinstance(image_paths, list):
+
+        raise AuditError(
+            stage="input_validation",
+            message="Image paths must be provided as a list."
+        )
+
+    if not 1 <= len(image_paths) <= 5:
+
+        raise AuditError(
+            stage="input_validation",
+            message="Provide between 1 and 5 screenshots."
+        )
+
+    try:
+
+        detection_result = stage_call("detection", detect_image_elements,
+            image_paths
+        )
+
+    except AuditError:
+
+        raise
+
+    except Exception as error:
+
+        raise AuditError(
+            stage="detection",
+            message="Unable to detect suspicious elements in screenshots."
+        ) from error
+
+    valid_elements, rejected_elements = stage_call("detection_validation", validate_image_evidence,
+        detection_result,
+        total_screens=len(image_paths)
+    )
+
+    screens, _ = stage_call(
+        "screen_context_validation", validate_screen_context, detection_result, len(image_paths)
+    )
+    supporting_by_id = index_screen_observations(screens)
+    image_context = build_image_context(valid_elements, supporting_by_id)
+
+    return process_elements(
+        valid_elements=valid_elements,
+        rejected_elements_count=len(rejected_elements),
+        context=image_context,
+        input_type="image",
+        supporting_by_id=supporting_by_id,
+    )
+
+def cli(argv=None):
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description="Screen text or screenshots for dark patterns.")
+    subcommands = parser.add_subparsers(dest="modality", required=True)
+    text_parser = subcommands.add_parser("text", help="Audit website text.")
+    text_parser.add_argument("content", help="Website text to audit.")
+    image_parser = subcommands.add_parser("image", help="Audit ordered screenshots.")
+    image_parser.add_argument("paths", nargs="+", help="One to five screenshot paths.")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.modality == "text":
+            report = audit_text(args.content)
+        else:
+            report = audit_images(args.paths)
+    except AuditError as error:
+        print(f"Audit failed ({error.stage}) - {error.message}", file=sys.stderr)
+        return 1
+
+    print(report.model_dump_json(indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())
