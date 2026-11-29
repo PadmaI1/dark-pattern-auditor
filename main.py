@@ -1,0 +1,146 @@
+from detection.detector import detect_elements
+
+from legal.knowledge_base import load_canonical_documents
+
+from classification.classifier import classify_element
+
+from validation.validator import (
+    validate_evidence,
+    validate_classification
+)
+
+from reports.report import (
+    create_audit_report,
+    create_audit_summary
+)
+
+from reports.deduplication import (
+    identify_duplicate_findings,
+    merge_findings,
+    reassign_finding_ids
+)
+
+from exceptions import AuditError
+from model_reliability import observe_audit, stage_call
+
+from detection.image_detector import detect_image_elements
+
+from image_processing.context import build_image_context, cited_screen_observations, index_screen_observations
+
+from validation.validator import validate_image_evidence, validate_screen_context
+
+def process_elements(
+    valid_elements,
+    rejected_elements_count,
+    context,
+    input_type="text",
+    supporting_by_id=None,
+):
+
+    findings = []
+
+    rejected_matches_count = 0
+
+    if valid_elements:
+        try:
+            legal_documents = stage_call("legal_context", load_canonical_documents)
+        except Exception as error:
+            raise AuditError(
+                stage="legal_context",
+                message="Unable to load canonical legal definitions."
+            ) from error
+
+        if not legal_documents:
+            raise AuditError(
+                stage="legal_context",
+                message="No canonical legal definitions were loaded."
+            )
+
+    for element in valid_elements:
+
+        # Classify the element
+
+        try:
+
+            classification_kwargs = {
+                "original_text": context
+            }
+
+            if input_type == "image":
+
+                classification_kwargs["input_type"] = "image"
+
+            classification_result = stage_call("classification", classify_element,
+                element,
+                legal_documents,
+                **classification_kwargs
+            )
+
+        except Exception as error:
+
+            raise AuditError(
+                stage="classification",
+                message="Unable to classify suspicious element."
+            ) from error
+
+        # Validate legal classifications
+
+        valid_matches, rejected_matches = stage_call("classification_validation", validate_classification,
+            classification_result,
+            legal_documents
+        )
+
+        rejected_matches_count += len(rejected_matches)
+
+        for match in valid_matches:
+
+            finding = {
+                "element": element.model_dump(),
+                "match": match.model_dump()
+            }
+            if supporting_by_id:
+                finding["supporting_evidence"] = cited_screen_observations(element, match, supporting_by_id)
+            findings.append(finding)
+
+    # Generate report
+
+    report = stage_call("report", create_audit_report,
+        raw_findings=findings,
+        rejected_elements_count=rejected_elements_count,
+        rejected_matches_count=rejected_matches_count,
+        input_type=input_type
+    )
+
+    # Deduplicate findings
+
+    deduplication_result = stage_call("deduplication", identify_duplicate_findings,
+        report.findings
+    )
+
+    merged_findings = stage_call("deduplication_merge", merge_findings,
+        report.findings,
+        deduplication_result
+    )
+
+    final_findings = reassign_finding_ids(
+        merged_findings
+    )
+
+    # Recalculate summary
+
+    updated_summary = create_audit_summary(
+        findings=final_findings,
+        rejected_elements_count=rejected_elements_count,
+        rejected_matches_count=rejected_matches_count
+    )
+
+    final_report = report.model_copy(
+        update={
+            "findings": final_findings,
+            "summary": updated_summary
+        }
+    )
+
+    return final_report
+
+
