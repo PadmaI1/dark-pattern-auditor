@@ -104,3 +104,148 @@ def test_legal_context_load_failure(
         "Unable to load canonical legal definitions."
     )
 
+def test_classification_failure(
+    monkeypatch,
+    sample_detection
+):
+
+    def successful_detector(text):
+
+        return sample_detection
+
+    def failing_classifier(
+        element,
+        retrieved_documents,
+        original_text
+    ):
+
+        raise RuntimeError(
+            "Simulated classification failure"
+        )
+
+    monkeypatch.setattr(
+        main,
+        "detect_elements",
+        successful_detector
+    )
+
+    monkeypatch.setattr(
+        main,
+        "classify_element",
+        failing_classifier
+    )
+
+    with pytest.raises(AuditError) as exc_info:
+
+        main.audit_text(
+            text="Only 2 items left!"
+        )
+
+    assert exc_info.value.stage == "classification"
+
+    assert exc_info.value.message == (
+        "Unable to classify suspicious element."
+    )
+
+def test_audit_with_no_findings(monkeypatch):
+
+    def empty_detector(text):
+
+        return DetectionResult(
+            elements=[]
+        )
+
+    monkeypatch.setattr(
+        main,
+        "detect_elements",
+        empty_detector
+    )
+
+    monkeypatch.setattr(main, "identify_duplicate_findings", create_default_groups)
+
+    report = main.audit_text(
+        text="Product price: ₹500"
+    )
+
+    assert report.findings == []
+
+    assert report.summary.total_findings == 0
+
+    assert report.summary.unique_patterns == 0
+
+    assert report.summary.rejected_elements == 0
+
+    assert report.summary.rejected_matches == 0
+
+    assert report.input_type == "text"
+
+@pytest.mark.parametrize(
+    "invalid_input",
+    [
+        "",
+        "   ",
+        "\n\n",
+        None,
+        123
+    ]
+)
+def test_invalid_input(invalid_input):
+
+    with pytest.raises(AuditError) as exc_info:
+
+        main.audit_text(
+            text=invalid_input
+        )
+
+    assert exc_info.value.stage == "input_validation"
+
+def test_empty_legal_context(
+    monkeypatch,
+    sample_detection
+):
+
+    def successful_detector(text):
+
+        return sample_detection
+
+    def empty_loader():
+
+        return []
+
+    monkeypatch.setattr(
+        main,
+        "detect_elements",
+        successful_detector
+    )
+
+    monkeypatch.setattr(
+        main,
+        "load_canonical_documents",
+        empty_loader
+    )
+
+    def unexpected_classifier(*args, **kwargs):
+
+        pytest.fail(
+            "Classification should not run when the legal corpus is empty."
+        )
+
+    monkeypatch.setattr(
+        main,
+        "classify_element",
+        unexpected_classifier
+    )
+
+    with pytest.raises(AuditError) as exc_info:
+
+        main.audit_text(
+            text="Only 2 items left!"
+        )
+
+    assert exc_info.value.stage == "legal_context"
+
+    assert exc_info.value.message == (
+        "No canonical legal definitions were loaded."
+    )
+
+
