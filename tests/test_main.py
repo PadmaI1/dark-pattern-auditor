@@ -249,3 +249,104 @@ def test_empty_legal_context(
     )
 
 
+def test_production_import_does_not_load_chroma():
+    subprocess.run(
+        [sys.executable, "-c", """
+import importlib.abc
+import socket
+import sys
+
+class NoChroma(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".")[0] in {"chromadb", "langchain_chroma"}:
+            raise AssertionError(f"Unexpected import of {fullname}")
+
+sys.meta_path.insert(0, NoChroma())
+
+def no_network(*args, **kwargs):
+    raise AssertionError("Unexpected networking during production import")
+
+socket.getaddrinfo = no_network
+socket.socket.connect = no_network
+socket.socket.connect_ex = no_network
+import main
+"""],
+        cwd=Path(main.__file__).parent,
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("modality", ["text", "image"])
+def test_production_classifies_with_all_canonical_documents(modality, monkeypatch, tmp_path):
+    import langchain_google_genai
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A production audit tried to use embeddings or vector retrieval.")
+
+    monkeypatch.setattr(knowledge_base, "create_vector_store", unexpected)
+    monkeypatch.setattr(knowledge_base, "retrieve_relevant_patterns", unexpected)
+    monkeypatch.setattr(langchain_google_genai, "GoogleGenerativeAIEmbeddings", unexpected)
+    documents = knowledge_base.create_legal_documents(knowledge_base.load_patterns())
+    assert tuple(doc.metadata["pattern_id"] for doc in documents) == ANNEXURE_IDS
+    legal_context = classifier.format_legal_context(documents)
+    loaded = []
+    canonical_loader = main.load_canonical_documents
+
+    def load_once():
+        loaded.append(True)
+        return canonical_loader()
+
+    monkeypatch.setattr(main, "load_canonical_documents", load_once)
+    prompts = []
+
+    def classify(prompt):
+        prompts.append(prompt)
+        assert prompt.endswith(legal_context + "\n")
+        if len(prompts) == 2:
+            return classifier.ClassificationResult(matches=[])
+        return classifier.ClassificationResult(matches=[classifier.PatternMatch(
+            pattern_id="saas_billing", pattern_name="Wrong name", clause="Wrong citation",
+            reasoning="Trial renewed with a charge.", confidence="high",
+            evidence_status="supported", missing_evidence=[],
+        )])
+
+    client = "image_structured_llm" if modality == "image" else "structured_llm"
+    monkeypatch.setattr(classifier, client, SimpleNamespace(invoke=classify))
+    evidence = ["Trial renewed for ₹599.", "Cancel from Settings."]
+    elements = [
+        {"element_type": "other", "evidence": quote, "explanation": "Observed billing text."}
+        for quote in evidence
+    ]
+    if modality == "image":
+        screenshot = tmp_path / "billing.png"
+        Image.new("RGB", (8, 8)).save(screenshot)
+        result = image_detector.ImageDetectionResult.model_validate({
+            "elements": [dict(element, source_screen=1, evidence_type="textual") for element in elements]
+        })
+        monkeypatch.setattr(image_detector, "structured_llm", SimpleNamespace(invoke=lambda _: result))
+        report = main.audit_images([screenshot])
+    else:
+        result = detector.DetectionResult.model_validate({"elements": elements})
+        monkeypatch.setattr(detector, "structured_llm", SimpleNamespace(invoke=lambda _: result))
+        report = main.audit_text(" ".join(evidence))
+
+    assert loaded == [True]
+    assert len(prompts) == 2
+    assert AuditReport.model_validate_json(report.model_dump_json()) == report
+    assert report.input_type == modality
+    assert report.summary.total_findings == 1
+    finding, = report.findings
+    assert finding.pattern_name == "SaaS Billing"
+    assert finding.clause == "Annexure 1, Item 12"
+    assert finding.evidence[0].content == evidence[0]
+    if modality == "image":
+        assert finding.evidence[0].source_screen == 1
+        assert finding.evidence_status == "requires_verification"
+        assert finding.confidence == "medium"
+        assert finding.missing_evidence == [
+            "Independent verification of the extracted screenshot observations."
+        ]
+    else:
+        assert finding.evidence[0].source_screen is None
+        assert finding.evidence_status == "supported"
+        assert finding.confidence == "high"
