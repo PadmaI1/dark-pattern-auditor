@@ -240,3 +240,140 @@ def test_image_audit_rejects_invalid_source(
 
     assert report.summary.rejected_elements == 1
 
+def test_image_validation_error_preserved(
+    monkeypatch
+):
+
+    original_error = AuditError(
+        stage="image_validation",
+        message="Image file does not exist."
+    )
+
+    def failing_detector(image_paths):
+
+        raise original_error
+
+    monkeypatch.setattr(
+        main,
+        "detect_image_elements",
+        failing_detector
+    )
+
+    with pytest.raises(AuditError) as exc_info:
+
+        main.audit_images(
+            image_paths=["missing.png"]
+        )
+
+    assert exc_info.value is original_error
+
+    assert exc_info.value.stage == "image_validation"
+
+    assert exc_info.value.message == (
+        "Image file does not exist."
+    )
+
+def test_image_detection_failure(monkeypatch):
+
+    original_error = RuntimeError(
+        "Simulated Gemini failure."
+    )
+
+    def failing_detector(image_paths):
+
+        raise original_error
+
+    monkeypatch.setattr(
+        main,
+        "detect_image_elements",
+        failing_detector
+    )
+
+    with pytest.raises(AuditError) as exc_info:
+
+        main.audit_images(
+            image_paths=["screen1.png"]
+        )
+
+    assert exc_info.value.stage == "detection"
+
+    assert exc_info.value.message == (
+        "Unable to detect suspicious elements in screenshots."
+    )
+
+    assert exc_info.value.__cause__ is original_error
+
+@pytest.mark.parametrize(
+    "image_paths",
+    [
+        None,
+        "screen1.png",
+        123,
+        [],
+        ["screen.png"] * 6
+    ]
+)
+def test_invalid_image_audit_input(
+    monkeypatch,
+    image_paths
+):
+
+    def unexpected_detector(*args, **kwargs):
+
+        pytest.fail(
+            "Detection should not run for invalid input."
+        )
+
+    monkeypatch.setattr(
+        main,
+        "detect_image_elements",
+        unexpected_detector
+    )
+
+    with pytest.raises(AuditError) as exc_info:
+
+        main.audit_images(
+            image_paths=image_paths
+        )
+
+    assert exc_info.value.stage == "input_validation"
+
+@pytest.mark.parametrize("overflow", [0, 1])
+def test_combined_size_boundary_at_model_call(tmp_path, monkeypatch, overflow):
+    path = tmp_path / "screenshot.png"
+    Image.new("RGB", (8, 6)).save(path)
+    monkeypatch.setattr(loader, "MAX_AUDIT_IMAGE_BYTES", path.stat().st_size * 2 - overflow)
+    monkeypatch.setattr(main, "identify_duplicate_findings", create_default_groups)
+    calls = []
+
+    def fake_invoke(messages):
+        calls.append(messages)
+        return ImageDetectionResult(elements=[])
+
+    monkeypatch.setattr(image_detector, "structured_llm", SimpleNamespace(invoke=fake_invoke))
+
+    if overflow:
+        with pytest.raises(AuditError, match="combined limit") as exc_info:
+            main.audit_images([path, path])
+        assert exc_info.value.stage == "image_validation"
+        assert calls == []
+    else:
+        report = main.audit_images([path, path])
+        assert report.input_type == "image"
+        assert len(calls) == 1
+
+
+def test_invalid_later_screenshot_prevents_model_call(tmp_path, monkeypatch):
+    valid = tmp_path / "valid.png"
+    Image.new("RGB", (8, 6)).save(valid)
+    invalid = tmp_path / "invalid.png"
+    invalid.write_bytes(b"invalid")
+
+    def unexpected_invoke(*args, **kwargs):
+        pytest.fail("Gemini was called before all screenshots passed validation.")
+
+    monkeypatch.setattr(image_detector, "structured_llm", SimpleNamespace(invoke=unexpected_invoke))
+
+    with pytest.raises(AuditError, match="Invalid or corrupted") as exc_info:
+        main.audit_images([valid, invalid])
+    assert exc_info.value.stage == "image_validation"
