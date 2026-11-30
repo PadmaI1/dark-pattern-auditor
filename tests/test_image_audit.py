@@ -140,3 +140,103 @@ def test_successful_image_audit(
 
     assert evidence.verification_method == "model_extracted"
 
+def test_image_audit_with_no_findings(monkeypatch):
+
+    def empty_detector(image_paths):
+
+        return ImageDetectionResult(
+            elements=[]
+        )
+
+    def unexpected_legal_loader(*args, **kwargs):
+
+        pytest.fail(
+            "Legal context should not load when no elements are detected."
+        )
+
+    monkeypatch.setattr(
+        main,
+        "detect_image_elements",
+        empty_detector
+    )
+
+    monkeypatch.setattr(
+        main,
+        "load_canonical_documents",
+        unexpected_legal_loader
+    )
+
+    monkeypatch.setattr(
+        main,
+        "identify_duplicate_findings",
+        create_default_groups
+    )
+
+    report = main.audit_images(
+        image_paths=["screen1.png"]
+    )
+
+    assert report.input_type == "image"
+
+    assert report.findings == []
+
+    assert report.summary.total_findings == 0
+
+    assert report.summary.unique_patterns == 0
+
+    assert report.summary.rejected_elements == 0
+
+    assert report.summary.rejected_matches == 0
+
+def test_image_audit_rejects_invalid_source(
+    monkeypatch
+):
+
+    def fake_detector(image_paths):
+
+        return ImageDetectionResult(
+            elements=[
+                ImageSuspiciousElement(
+                    element_type="paid_addon",
+                    evidence="Insurance",
+                    explanation="A paid add-on.",
+                    evidence_type="textual",
+                    source_screen=8
+                )
+            ]
+        )
+
+    def unexpected_legal_loader(*args, **kwargs):
+
+        pytest.fail(
+            "Rejected elements must not reach legal context loading."
+        )
+
+    monkeypatch.setattr(
+        main,
+        "detect_image_elements",
+        fake_detector
+    )
+
+    monkeypatch.setattr(
+        main,
+        "load_canonical_documents",
+        unexpected_legal_loader
+    )
+
+    monkeypatch.setattr(
+        main,
+        "identify_duplicate_findings",
+        create_default_groups
+    )
+
+    report = main.audit_images(
+        image_paths=["screen1.png", "screen2.png"]
+    )
+
+    assert report.findings == []
+
+    assert report.summary.total_findings == 0
+
+    assert report.summary.rejected_elements == 1
+
