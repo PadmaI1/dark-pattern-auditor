@@ -203,3 +203,93 @@ def test_dimensions_checked_before_decoding(monkeypatch, screenshot, setting, li
     assert exc_info.value.stage == "image_validation"
 
 
+def test_exact_dimension_and_pixel_limits(monkeypatch, screenshot):
+
+    monkeypatch.setattr(loader, "MAX_IMAGE_WIDTH", 8)
+    monkeypatch.setattr(loader, "MAX_IMAGE_HEIGHT", 6)
+    monkeypatch.setattr(loader, "MAX_IMAGE_PIXELS", 48)
+    assert load_image(screenshot).startswith("data:image/png;base64,")
+
+
+@pytest.mark.parametrize(
+    "pillow_limit, cause",
+    [(32, Image.DecompressionBombWarning), (20, Image.DecompressionBombError)],
+)
+def test_pillow_bomb_protection(monkeypatch, screenshot, pillow_limit, cause):
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", pillow_limit)
+    with pytest.raises(AuditError, match="safe pixel limit") as exc_info:
+        load_image(screenshot)
+    assert isinstance(exc_info.value.__cause__, cause)
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG", "WEBP"])
+def test_truncated_image(tmp_path, image_format):
+    path = tmp_path / "screenshot"
+    Image.new("RGB", (8, 6)).save(path, format=image_format)
+    path.write_bytes(path.read_bytes()[:-4])
+    with pytest.raises(AuditError, match="Invalid or corrupted"):
+        load_image(path)
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "WEBP"])
+def test_animated_image(tmp_path, image_format):
+    path = tmp_path / "animated"
+    Image.new("RGB", (8, 6), "red").save(
+        path, format=image_format, save_all=True, duration=50,
+        append_images=[Image.new("RGB", (8, 6), "blue")],
+    )
+    with pytest.raises(AuditError, match="static, single-frame"):
+        load_image(path)
+
+
+@pytest.mark.parametrize("value", [None, 42, b"screen.png", object()])
+def test_invalid_path_type(value):
+    with pytest.raises(AuditError, match="valid image file path") as exc_info:
+        load_image(value)
+    assert isinstance(exc_info.value.__cause__, TypeError)
+
+
+def test_directory(tmp_path):
+    with pytest.raises(AuditError, match="directory"):
+        load_image(tmp_path)
+
+
+def test_empty_image(screenshot):
+    screenshot.write_bytes(b"")
+    with pytest.raises(AuditError, match="Invalid or corrupted"):
+        load_image(screenshot)
+
+
+@pytest.mark.parametrize("error_type, message", [
+    (PermissionError, "Permission denied"),
+    (OSError, "Unable to read"),
+])
+def test_file_errors_are_chained_without_disclosing_path(monkeypatch, screenshot, error_type, message):
+
+    error = error_type(f"private path: {screenshot}")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    if error_type is OSError:
+        class UnreadableFile:
+            def __enter__(self):
+                self.file = open(screenshot, "rb")
+                return self
+
+            def __exit__(self, *exc):
+                self.file.close()
+
+            def fileno(self):
+                return self.file.fileno()
+
+            read = fail
+
+        monkeypatch.setattr(loader, "open", lambda *a, **kw: UnreadableFile(), raising=False)
+    else:
+        monkeypatch.setattr(loader, "_open_nonblocking", fail)
+
+    with pytest.raises(AuditError, match=message) as exc_info:
+        load_image(screenshot)
+    assert str(screenshot) not in str(exc_info.value)
+    assert exc_info.value.__cause__ is error
