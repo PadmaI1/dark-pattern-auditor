@@ -131,3 +131,60 @@ def trace_audit(paths=SCREENS):
     return trace
 
 
+def run_live(cases):
+    # Count at the synchronous SDK dispatch boundary, below application and
+    # SDK retries. Fail closed if this boundary disappears in a later SDK.
+    from google.genai._api_client import BaseApiClient
+
+    request_once = BaseApiClient._request_once
+    attempts = 0
+    stop = None
+
+    def bounded_request(client, request, *args, **kwargs):
+        nonlocal attempts, stop
+        if stop or attempts >= MAX_ATTEMPTS:
+            stop = stop or "attempt_budget"
+            raise RuntimeError("Checkout diagnostic stopped.")
+        attempts += 1
+        try:
+            return request_once(client, request, *args, **kwargs)
+        except Exception as error:
+            if error_details(error)["error_category"] == "long_window_quota":
+                stop = "long_window_quota"
+            raise
+
+    traces = []
+    with patch.object(BaseApiClient, "_request_once", bounded_request):
+        for name, paths in cases:
+            if stop or attempts >= MAX_ATTEMPTS:
+                break
+            traces.append({"case": name, **trace_audit(paths)})
+    if attempts >= MAX_ATTEMPTS:
+        stop = stop or "attempt_budget"
+    return {"attempts": attempts, "stop": stop, "audits": traces}
+
+
+def cli():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live", type=int, choices=(1, 2), help="Opt in to one or two live audits.")
+    parser.add_argument("--include-controls", action="store_true", help="Also check both synthetic benign journeys.")
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="checkout-trace-") as temporary:
+        controls = {}
+        if args.include_controls:
+            from experiments.checkout_controls import make_control_journeys
+
+            controls = make_control_journeys(Path(temporary))
+        result = {"message_check": verify_message()}
+        if controls:
+            result["control_message_checks"] = {name: verify_message(paths) for name, paths in controls.items()}
+        if args.live:
+            cases = [("original_checkout", SCREENS), *controls.items()]
+            if args.live == 2:
+                cases.append(("original_checkout_repeat", SCREENS))
+            result.update(run_live(cases))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    cli()
