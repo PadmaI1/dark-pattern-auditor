@@ -106,3 +106,134 @@ def audit_error_message(error):
     return "The audit could not be completed. Try again or contact the app operator if the problem continues."
 
 
+def provider_key_configured():
+    load_dotenv()
+    names = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+    if any(os.getenv(name) for name in names):
+        return True
+    try:
+        # Accessing Streamlit secrets loads root-level keys into the environment.
+        return any(st.secrets.get(name) for name in names)
+    except StreamlitSecretNotFoundError:
+        return False
+
+
+def run_audit(mode, audit_input, identity, label):
+    if not provider_key_configured():
+        st.error(NO_CREDENTIALS)
+        return
+
+    st.session_state["failed_input"] = identity
+    try:
+        with st.spinner("Analyzing the interface…"):
+            # Import on submission so the screen can render before Gemini is configured.
+            from main import audit_images, audit_text
+
+            report = audit_text(audit_input) if mode == "text" else audit_images(audit_input)
+    except AuditError as error:
+        if error.stage in {"input_validation", "image_validation"}:
+            st.error("Check the audit input and try again.")
+            st.text(error.message)
+        else:
+            st.error(audit_error_message(error))
+    except Exception:
+        st.error("The audit could not be completed. If this continues, contact the app operator.")
+    else:
+        st.session_state["completed_audit"] = (identity, label, report)
+        st.session_state.pop("failed_input", None)
+
+
+def load_sample():
+    st.session_state["audit_text_input"] = SAMPLE_TEXT
+
+
+def text_input():
+    st.caption("Paste interface text from a checkout, sign-up, cancellation flow, or other digital journey.")
+    st.button("Load synthetic sample", on_click=load_sample, key="load_sample")
+    text = st.text_area(
+        "Interface text", key="audit_text_input", max_chars=MAX_TEXT_CHARS, height=220,
+        placeholder="Paste the interface text here…",
+    )
+    st.caption(f"{len(text):,} / {MAX_TEXT_CHARS:,} characters")
+    identity = ("text", sha256(text.encode("utf-8")).hexdigest())
+    if st.button("Analyze Interface", type="primary", key="analyze_text"):
+        if not text.strip():
+            st.error("Enter interface text before analyzing.")
+        elif len(text) > MAX_TEXT_CHARS:
+            st.error(f"Shorten the text to {MAX_TEXT_CHARS:,} characters or fewer.")
+        else:
+            run_audit("text", text, identity, f"Text · {len(text):,} characters")
+    return identity
+
+
+def screenshot_input():
+    st.caption("Choose one to five screenshots in journey order, from the first screen to the last.")
+    st.caption(
+        f"Static PNG, JPEG or WebP · {MAX_IMAGE_BYTES // MIB} MiB each · "
+        f"{MAX_AUDIT_IMAGE_BYTES // MIB} MiB combined · "
+        f"Up to {MAX_IMAGE_WIDTH:,} × {MAX_IMAGE_HEIGHT:,} pixels and {MAX_IMAGE_PIXELS:,} pixels total per image"
+    )
+    uploads = st.file_uploader(
+        "Screenshots", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True,
+        max_upload_size=MAX_IMAGE_BYTES // MIB, key="audit_screenshots",
+    )
+    preview_area = st.container()
+    submitted = st.button("Analyze Interface", type="primary", key="analyze_images")
+    if not uploads:
+        if submitted:
+            st.error("Choose at least one screenshot before analyzing.")
+        return None
+
+    try:
+        with staged_screenshots(uploads) as (paths, digest):
+            identity = ("image", digest)
+            with preview_area:
+                st.caption("The numbers below show the order used in the audit. Add the files one at a time if you need to control that order.")
+                for offset in range(0, len(paths), 3):
+                    group = paths[offset:offset + 3]
+                    columns = st.columns(3)
+                    for index, (column, path) in enumerate(zip(columns, group), start=offset + 1):
+                        column.image(preview_image(path), caption=f"Screenshot {index}", width="stretch")
+            if submitted:
+                count = len(paths)
+                run_audit("image", paths, identity, f"Screenshots · {count} {'screen' if count == 1 else 'screens'}")
+            return identity
+    except AuditError as error:
+        st.error("Check the screenshot selection.")
+        st.text(error.message)
+    except OSError:
+        st.error("The screenshots could not be prepared. Try selecting the files again.")
+    return None
+
+
+def render_finding(finding):
+    with st.container(border=True, key=f"finding-{finding.finding_id}"):
+        heading, status = st.columns([3, 2])
+        heading.text(f"{finding.finding_id} · {finding.pattern_name}")
+        heading.text(finding.clause)
+        status.badge(
+            STATUS_LABELS[finding.evidence_status],
+            color="green" if finding.evidence_status == "supported" else "orange",
+        )
+        status.caption(f"{finding.confidence.capitalize()} confidence")
+
+        st.markdown("**Extracted evidence**")
+        for evidence in finding.evidence:
+            details = [evidence.evidence_type.capitalize(), EVIDENCE_METHODS[evidence.verification_method]]
+            if evidence.source_screen is not None:
+                details.append(f"Screenshot {evidence.source_screen}")
+            st.caption(" · ".join(details))
+            st.text(evidence.content)
+
+        st.markdown("**Reasoning**")
+        st.text(finding.reasoning)
+        st.markdown("**Missing evidence**")
+        if finding.missing_evidence:
+            for item in finding.missing_evidence:
+                st.text(item)
+        else:
+            st.caption("None listed in this report.")
+        st.markdown("**Suggested design improvement**")
+        st.text(finding.suggested_fix)
+
+
