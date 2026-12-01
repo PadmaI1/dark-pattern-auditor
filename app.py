@@ -237,3 +237,101 @@ def render_finding(finding):
         st.text(finding.suggested_fix)
 
 
+def render_report(active_identity):
+    completed = st.session_state.get("completed_audit")
+    if completed is None:
+        return
+    identity, label, report = completed
+
+    st.divider()
+    st.header("Audit report")
+    if identity != active_identity:
+        st.warning("This report is for an earlier input. Analyze the current input to update it.")
+    elif st.session_state.get("failed_input") == identity:
+        st.warning("The latest attempt failed. This is the last completed report for this input.")
+    st.caption(label)
+    st.text(f"Audit ID {report.report_id} · Created {report.created_at}")
+    st.download_button(
+        "Download JSON report", data=report.model_dump_json(indent=2),
+        file_name="dark-pattern-audit.json", mime="application/json", on_click="ignore",
+    )
+
+    summary = report.summary
+    for column, (name, value) in zip(st.columns(2), (
+        ("Potential findings", summary.total_findings),
+        ("Unique patterns", summary.unique_patterns),
+    )):
+        column.metric(name, value, border=True)
+    for column, (name, value) in zip(st.columns(2), (
+        ("Supported findings", summary.supported_findings),
+        ("Require verification", summary.requires_verification),
+    )):
+        column.metric(name, value, border=True)
+    st.caption("Supported findings have evidence in the submission. They do not establish a legal violation.")
+    if report.input_type in {"image", "mixed"}:
+        st.info("Screenshot observations were extracted by a model and have not been independently verified.")
+    if report.findings:
+        st.subheader("Findings")
+        for finding in report.findings:
+            render_finding(finding)
+    else:
+        st.info("No potential dark patterns were identified in the supplied input. This does not establish compliance.")
+    with st.expander("Technical details"):
+        st.text(f"Rejected observations: {summary.rejected_elements}")
+        st.text(f"Rejected classifications: {summary.rejected_matches}")
+        st.text(report.disclaimer)
+
+
+def main():
+    st.set_page_config(page_title="Dark Pattern Auditor", layout="wide")
+    st.html("""
+    <style>
+      .stMainBlockContainer { max-width: 76rem; padding-top: 3.5rem; }
+      .st-key-audit_intro h1 { font-size: clamp(2.5rem, 5.8vw, 4.3rem); line-height: 1.06; }
+      .st-key-audit_intro p { max-width: 44rem; }
+      .st-key-audit_intro h3 { font-size: 1.5rem; font-weight: 550; }
+      .st-key-audit_intro { border-bottom: 1px solid #aabcb1; padding-bottom: 1.25rem; }
+      [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: #465c50; }
+      [data-testid="stText"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+      div[class*="st-key-finding-"] [data-testid="stHorizontalBlock"] [data-testid="stText"]:first-child {
+        font-weight: 650;
+      }
+      @media (max-width: 640px) { .stMainBlockContainer { padding-top: 2rem; } }
+    </style>
+    """)
+    with st.container(key="audit_intro"):
+        st.title("Dark Pattern Auditor")
+        st.subheader("Understand the design. Question the manipulation.")
+        st.write("Screen digital interfaces for potential dark patterns under India’s CCPA Guidelines, 2023.")
+
+    inputs, guidance = st.columns([2, 1], gap="large")
+    with inputs, st.container(border=True):
+        st.header("Audit an interface")
+        mode = st.radio("Input type", ["Text", "Screenshots"], horizontal=True, key="audit_mode")
+        st.caption(
+            "Analyzing sends your text or screenshots to Google’s external Gemini API. "
+            "Remove personal information, credentials, payment details, and other sensitive information before submitting."
+        )
+        identity = text_input() if mode == "Text" else screenshot_input()
+
+    with guidance:
+        with st.container(border=True):
+            st.subheader("How to use the report")
+            st.write("Review the evidence behind each finding and check what still needs verification.")
+            st.write("This automated screening tool does not provide legal advice or determine legal compliance.")
+        with st.expander("Methodology and legal reference"):
+            st.markdown(
+                "1. Detect suspicious elements.\n"
+                "2. Validate extracted evidence.\n"
+                "3. Classify using all 13 canonical legal definitions.\n"
+                "4. Validate legal references and apply uncertainty safeguards.\n"
+                "5. Deduplicate findings.\n"
+                "6. Generate the audit report."
+            )
+            st.link_button("Read the official CCPA guidelines", GUIDELINES_URL)
+
+    render_report(identity)
+
+
+if __name__ == "__main__":
+    main()
