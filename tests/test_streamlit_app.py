@@ -111,3 +111,108 @@ def test_sample_runs_only_on_explicit_analysis_and_state_is_session_local(fake_a
     fake_audits.audit_text.assert_called_once()
 
 
+def test_missing_credentials_are_friendly(fake_audits, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    at = AppTest.from_file(APP).run()
+    at.text_area[0].set_value("Checkout total ₹200")
+    at.button(key="analyze_text").click().run()
+    assert at.error[0].value == app.NO_CREDENTIALS
+    assert not at.metric
+    fake_audits.audit_text.assert_not_called()
+
+
+def test_empty_report_has_qualified_copy(fake_audits):
+    fake_audits.audit_text.return_value = make_report(empty=True)
+    at = AppTest.from_file(APP).run()
+    at.text_area[0].set_value("Checkout total ₹200")
+    at.button(key="analyze_text").click().run()
+    assert "No potential dark patterns were identified" in at.info[0].value
+    assert "does not establish compliance" in at.info[0].value
+    assert at.metric[0].value == "0"
+
+
+@pytest.mark.parametrize("category", ["long_window_quota", "provider_transient"])
+def test_provider_failure_keeps_previous_report_and_hides_exception(fake_audits, category):
+    def fail():
+        try:
+            raise ProviderCallError({"error_category": category}) from RuntimeError("private details")
+        except ProviderCallError as error:
+            raise AuditError("detection", "private error message") from error
+
+    fake_audits.audit_text.return_value = make_report()
+    at = AppTest.from_file(APP).run()
+    at.text_area[0].set_value("First checkout")
+    at.button(key="analyze_text").click().run()
+    fake_audits.audit_text.side_effect = lambda _: fail()
+    at.button(key="analyze_text").click().run()
+    assert at.error[0].value == app.PROVIDER_MESSAGES[category]
+    assert "latest attempt failed" in at.warning[0].value
+    assert not at.exception
+    assert at.metric[0].value == "1"
+    assert fake_audits.audit_text.call_count == 2
+    at.run()
+    assert fake_audits.audit_text.call_count == 2
+
+
+@pytest.mark.parametrize("provider_fails", [False, True])
+def test_screenshot_order_original_bytes_and_temp_cleanup(fake_audits, provider_fails):
+    inputs = [image_bytes("red"), image_bytes("green")]
+    staged_paths = []
+
+    def audit(paths):
+        staged_paths.extend(paths)
+        assert [path.name for path in paths] == ["screen-1.upload", "screen-2.upload"]
+        assert [path.read_bytes() for path in paths] == inputs
+        if os.name == "posix":
+            assert paths[0].parent.stat().st_mode & 0o077 == 0
+        if provider_fails:
+            raise AuditError("detection", "private error")
+        return make_report(modality="image")
+
+    fake_audits.audit_images.side_effect = audit
+    at = AppTest.from_file(APP).run()
+    at.radio[0].set_value("Screenshots").run()
+    at.file_uploader[0].set_value([
+        ("../../second.png", inputs[0], "image/png"), ("first.png", inputs[1], "image/png"),
+    ]).run()
+    assert not at.error
+    images = at.get("image")
+    assert [image.captions[0] for image in images] == ["Screenshot 1", "Screenshot 2"]
+    fake_audits.audit_images.assert_not_called()
+
+    at.button(key="analyze_images").click().run()
+    assert not at.exception
+    fake_audits.audit_images.assert_called_once()
+    assert staged_paths and not staged_paths[0].parent.exists()
+    if provider_fails:
+        assert at.error
+        assert not at.metric
+    else:
+        assert "not been independently verified" in at.info[0].value
+        assert any("Screenshot 2" in caption.value for caption in at.caption)
+        at.file_uploader[0].set_value([
+            ("first.png", inputs[1], "image/png"), ("second.png", inputs[0], "image/png"),
+        ]).run()
+        assert "earlier input" in at.warning[0].value
+        fake_audits.audit_images.assert_called_once()
+
+
+def test_invalid_and_oversized_screenshots_do_not_reach_auditor(fake_audits, monkeypatch, tmp_path):
+    monkeypatch.setattr(app, "MAX_IMAGE_BYTES", 1024 * 1024)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    at = AppTest.from_file(APP).run()
+    at.radio[0].set_value("Screenshots").run()
+    at.file_uploader[0].set_value(("bad.png", b"invalid image", "image/png"))
+    at.button(key="analyze_images").click().run()
+    assert at.error[0].value == "Check the screenshot selection."
+    assert "Invalid or corrupted image file." in [item.value for item in at.text]
+    assert not at.get("image")
+    assert not list(tmp_path.glob("dpa-screens-*"))
+    fake_audits.audit_images.assert_not_called()
+
+    with pytest.raises(AuditError, match="exceeds 1 MiB"):
+        with app.staged_screenshots([BytesIO(b"x" * (1024 * 1024 + 1))]):
+            pytest.fail("Oversized input should not reach the preview")
+    assert not list(tmp_path.glob("dpa-screens-*"))
