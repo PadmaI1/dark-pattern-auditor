@@ -204,3 +204,155 @@ def _align(example, findings, threshold, *, require_screen):
     return sorted(matches, key=lambda pair: pair["expected_index"]), best_overlaps
 
 
+def _scored_example(example, findings, thresholds):
+    threshold = thresholds.text if example.input_type == "text" else thresholds.image
+    matches, best_overlaps = _align(example, findings, threshold, require_screen=True)
+    image_alignment = []
+    if example.input_type == "image":
+        image_alignment, _ = _align(example, findings, threshold, require_screen=False)
+    matched_predictions = {m["prediction_index"] for m in matches}
+    matched_references = {m["expected_index"] for m in matches}
+    return {
+        "matches": matches,
+        "unmatched_prediction_indices": [i for i in range(len(findings)) if i not in matched_predictions],
+        "missed_expected_indices": [i for i in range(len(example.expected_findings)) if i not in matched_references],
+        "best_reference_overlaps": best_overlaps,
+        "image_lexical_alignment": image_alignment,
+    }
+
+
+def _classification(rows):
+    counts = defaultdict(Counter)
+    fp_unknown = Counter()
+    exact, jaccard, negatives, false_alarms, positives, empty = [], [], 0, 0, 0, 0
+    for example, prediction, _ in rows:
+        expected = {f.pattern_id for f in example.expected_findings}
+        predicted = {f.pattern_id for f in prediction.findings}
+        for pattern in expected | predicted:
+            if pattern not in CLAUSES:
+                fp_unknown[pattern] += 1
+            else:
+                decision = "tp" if pattern in expected & predicted else "fp" if pattern in predicted else "fn"
+                counts[pattern][decision] += 1
+        exact.append(expected == predicted)
+        union = expected | predicted
+        jaccard.append(len(expected & predicted) / len(union) if union else 1.0)
+        if example.primary_scenario == "legitimate_negative":
+            negatives += 1
+            false_alarms += bool(predicted)
+        if expected:
+            positives += 1
+            empty += not predicted
+
+    per_category = {p: _prf(*(counts[p][m] for m in ("tp", "fp", "fn"))) for p in CLAUSES}
+    micro = _prf(sum(c["tp"] for c in per_category.values()),
+                 sum(c["fp"] for c in per_category.values()) + fp_unknown.total(),
+                 sum(c["fn"] for c in per_category.values()))
+    return {
+        "micro": micro,
+        "macro": {m: mean(c[m] for c in per_category.values()) for m in ("precision", "recall", "f1")},
+        "per_category": per_category,
+        "unknown_pattern_false_positives": dict(sorted(fp_unknown.items())),
+        "exact_set_match_accuracy": _average(exact),
+        "sample_jaccard": _average(jaccard),
+        "negative_false_alarm_rate": _rate(false_alarms, negatives),
+        "positive_no_detection_rate": _rate(empty, positives),
+    }
+
+
+def _findings_and_diagnostics(rows):
+    finding_counts = defaultdict(Counter)
+    confusion = {s: dict.fromkeys((*STATUSES, "missing"), 0) for s in STATUSES}
+    predicted_total = valid_pattern = clause_format = canonical = reference_clause = 0
+    known_confidence = verification_with_confidence = high_verification = 0
+    high_on_verification_reference = scored_verification_reference = 0
+    matched_image_entries = matched_correct_screen = 0
+    text_total = grounded = image_total = valid_screen = screen_checks = correct_screen = 0
+    matched_overlap = defaultdict(list)
+    best_overlap = defaultdict(list)
+    descriptions = []
+    for example, prediction, detail in rows:
+        findings = prediction.findings
+        refs = example.expected_findings
+        best_overlap[example.input_type].extend(detail["best_reference_overlaps"])
+        for i in detail["unmatched_prediction_indices"]:
+            finding_counts[findings[i].pattern_id]["fp"] += 1
+        for i in detail["missed_expected_indices"]:
+            finding_counts[refs[i].pattern_id]["fn"] += 1
+        for m in detail["matches"]:
+            f, r = findings[m["prediction_index"]], refs[m["expected_index"]]
+            finding_counts[r.pattern_id]["tp"] += 1
+            confusion[r.evidence_status][f.evidence_status or "missing"] += 1
+            reference_clause += f.clause == r.clause
+            matched_overlap[example.input_type].append(m["overlap"])
+            if r.evidence_status == "requires_verification" and f.confidence is not None:
+                scored_verification_reference += 1
+                high_on_verification_reference += f.confidence == "high"
+            if example.input_type == "image":
+                matched_image_entries += len(f.evidence)
+                matched_correct_screen += sum(e.source_screen == r.source_screen for e in f.evidence)
+                if r.evidence_type == "visual":
+                    descriptions.append(m["overlap"])
+
+        for m in detail["image_lexical_alignment"]:
+            f, r = findings[m["prediction_index"]], refs[m["expected_index"]]
+            screen_checks += 1
+            correct_screen += f.evidence[m["evidence_index"]].source_screen == r.source_screen
+
+        for f in findings:
+            predicted_total += 1
+            valid_pattern += f.pattern_id in CLAUSES
+            clause_format += f.clause in CLAUSES.values()
+            canonical += f.clause is not None and f.clause == CLAUSES.get(f.pattern_id)
+            known_confidence += f.confidence is not None
+            if f.evidence_status == "requires_verification":
+                verification_with_confidence += f.confidence is not None
+                high_verification += f.confidence == "high"
+            for e in f.evidence:
+                if example.input_type == "text" and e.evidence_type == "textual":
+                    text_total += 1
+                    grounded += bool(e.content.strip()) and e.content in example.text
+                if example.input_type == "image":
+                    image_total += 1
+                    valid_screen += e.source_screen is not None and 1 <= e.source_screen <= len(example.screenshot_paths)
+
+    totals = sum(finding_counts.values(), Counter())
+    tp = totals["tp"]
+    return {
+        "findings": {
+            **_prf(*(totals[m] for m in ("tp", "fp", "fn"))),
+            "per_category": {p: _prf(*(finding_counts[p][m] for m in ("tp", "fp", "fn"))) for p in CLAUSES},
+        },
+        "evidence": {
+            "text_exact_grounding": _rate(grounded, text_total),
+            "text_ungrounded_rate": _rate(text_total - grounded, text_total),
+            "valid_screenshot_index": _rate(valid_screen, image_total),
+            "matched_image_entries_on_reference_screen": _rate(matched_correct_screen, matched_image_entries),
+            "correct_screen_on_lexically_aligned_findings": _rate(correct_screen, screen_checks),
+            "mean_matched_overlap": {m: _average(matched_overlap[m]) for m in ("text", "image")},
+            "mean_best_overlap_per_reference": {m: _average(best_overlap[m]) for m in ("text", "image")},
+            "mean_matched_visual_description_overlap": _average(descriptions),
+        },
+        "citations": {
+            "valid_pattern_id": _rate(valid_pattern, predicted_total),
+            "valid_clause_format": _rate(clause_format, predicted_total),
+            "canonical_clause_match": _rate(canonical, predicted_total),
+            "reference_clause_match": _rate(reference_clause, tp),
+        },
+        "uncertainty": {
+            "status_accuracy": _rate(sum(confusion[s][s] for s in STATUSES), tp),
+            "status_confusion": confusion,
+            "overclaiming_rate": _rate(confusion["requires_verification"]["supported"],
+                                       sum(confusion["requires_verification"].values())),
+            "underclaiming_rate": _rate(confusion["supported"]["requires_verification"],
+                                        sum(confusion["supported"].values())),
+            "high_confidence_requiring_verification": _rate(high_verification, verification_with_confidence),
+            "high_confidence_on_verification_reference": _rate(
+                high_on_verification_reference, scored_verification_reference),
+            "predictions_with_confidence": known_confidence,
+            "unmatched_predictions": totals["fp"],
+            "missed_expected_findings": totals["fn"],
+        },
+    }
+
+
