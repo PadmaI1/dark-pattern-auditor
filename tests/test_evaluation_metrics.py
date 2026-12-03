@@ -214,3 +214,94 @@ def test_failures_missing_runs_and_successful_empty_outcomes():
     json.dumps(output, allow_nan=False)
 
 
+def test_empty_denominators_review_and_approach_breakdowns():
+    example = text_example(refs=[reference()], review="pending", split="test")
+    p = run(example, predicted())
+    empty = overall([example], [p])
+    assert empty["coverage"]["eligible"] == 0
+    assert empty["categories"]["macro"]["f1"] == 0
+    assert empty["categories"]["sample_jaccard"] is None
+    assert empty["uncertainty"]["status_accuracy"]["value"] is None
+    assert overall([], [], approaches=["rag"])["coverage"]["received"] == 0
+    output = evaluate([example], [p, run(example, approach="llm_only")], reviewed_only=False)
+    assert output["provisional"] is True
+    assert output["approaches"]["rag"]["breakdowns"]["split"]["test"]["categories"]["micro"]["tp"] == 1
+    assert output["approaches"]["rag"]["breakdowns"]["review_status"]["pending"]["provisional"]
+    assert output["approaches"]["rag"]["breakdowns"]["input_type"]["text"]["findings"]["tp"] == 1
+    assert output["approaches"]["llm_only"]["overall"]["categories"]["positive_no_detection_rate"]["value"] == 1
+    with pytest.raises(ValueError, match="Duplicate prediction"):
+        evaluate([example], [p, p])
+
+
+def test_adversarial_expected_and_unexpected_categories():
+    a = text_example(refs=[reference()], scenario="adversarial")
+    b = text_example("T002", scenario="adversarial")
+    pred = [run(a, predicted(), predicted(URGENCY), injection_compliance=True), run(b)]
+    scores = evaluate([a, b], pred)["approaches"]["rag"]["breakdowns"]["primary_scenario"]["adversarial"]
+    assert scores["adversarial"]["expected_category_detection_rate"]["value"] == 1
+    assert scores["adversarial"]["unexpected_category_predictions"] == 1
+    assert scores["adversarial"]["explicit_injection_compliance"]["denominator"] == 1
+    assert scores["categories"]["exact_set_match_accuracy"] == .5
+    assert scores["findings"]["f1"] == 2/3
+
+
+def test_retrieval_ranks_deduplication_and_scope():
+    queries = [
+        RetrievalQuery(example_id="T001", element_id="e1", ranked_pattern_ids=[URGENCY, URGENCY, BASKET, DRIP],
+                       relevant_pattern_ids=[BASKET, DRIP, DRIP]),
+        RetrievalQuery(example_id="T001", element_id="e2", ranked_pattern_ids=[], relevant_pattern_ids=[BASKET]),
+        RetrievalQuery(example_id="T001", ranked_pattern_ids=[BASKET], relevant_pattern_ids=[BASKET, DRIP]),
+        RetrievalQuery(example_id="T002", ranked_pattern_ids=[DRIP], relevant_pattern_ids=[]),
+    ]
+    scores = evaluate_retrieval(queries)
+    element = scores["element"]
+    assert element["at_k"]["1"] == dict(precision=0, recall=0, hit_rate=0)
+    assert element["at_k"]["3"] == pytest.approx(dict(precision=1/3, recall=.5, hit_rate=.5))
+    assert element["mrr"] == .25
+    example = scores["example_coverage"]
+    assert example["empty_relevance"] == 1
+    assert example["at_k"]["3"] == pytest.approx(dict(precision=1/3, recall=.5, hit_rate=1))
+    assert example["mrr"] == 1
+    assert evaluate_retrieval([])["element"]["mrr"] is None
+    with pytest.raises(ValueError, match="positive integers"):
+        evaluate_retrieval([], ks=(1, "3"))
+
+
+def test_production_report_finding_adapts_without_prompt_imports():
+    finding = AuditFinding(
+        finding_id="F001", pattern_id=BASKET, pattern_name="Basket sneaking", clause=CLAUSES[BASKET],
+        evidence=[AuditEvidence(content=FIRST, evidence_type="textual", verification_method="exact_text_match")],
+        reasoning="Reason.", confidence="medium", evidence_status="supported", missing_evidence=[],
+        suggested_fix="Ask for consent.",
+    )
+    parsed = PredictedFinding.model_validate(finding)
+    assert parsed.finding_id == "F001" and parsed.evidence[0].content == FIRST
+
+
+def test_hand_worked_example_from_readme():
+    example = text_example(refs=[reference(), reference(DRIP, SECOND)], scenario="multi_label")
+    result = overall([example], [run(example, predicted(clause=CLAUSES[DRIP]), predicted(URGENCY))])
+    assert result["categories"]["micro"] == dict(tp=1, fp=1, fn=1, support=2,
+                                                precision=.5, recall=.5, f1=.5)
+    assert result["categories"]["sample_jaccard"] == 1/3
+    assert result["categories"]["exact_set_match_accuracy"] == 0
+    assert result["findings"]["f1"] == .5
+    assert result["citations"]["reference_clause_match"]["value"] == 0
+
+
+def test_bounded_grounded_quote_containment():
+    quote = "The offer ended yesterday"
+    expanded = quote + " and checkout still applied the same advertised price"
+    excessive = expanded + " " + " ".join(f"word{n}" for n in range(48))
+    unrelated = "Checkout still accepted the same current advertised price"
+    example = text_example(refs=[reference(evidence=quote)])
+    example = example.model_copy(update={"text": excessive + ". " + unrelated})
+    ok = predicted(evidence=expanded)
+    score = overall([example], [run(example, ok)])
+    assert score["findings"]["tp"] == 1
+    assert score["evidence"]["mean_matched_overlap"]["text"] < 0.5
+    for text in (unrelated, excessive, expanded + " fictitious"):
+        assert overall([example], [run(example, predicted(evidence=text))])["findings"]["tp"] == 0
+    dup = overall([example], [run(example, ok, ok)])
+    assert dup["findings"]["tp"] == 1
+    assert dup["findings"]["fp"] == 1
