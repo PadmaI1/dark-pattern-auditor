@@ -298,3 +298,161 @@ def test_validation_error_preserves_raw_stage_trace(example, documents, settings
     assert trace["elements"][0]["raw_classification"]["matches"][0]["clause"] == "wrong citation"
 
 
+def test_deadline_prevents_attempt_and_backoff(monkeypatch):
+    from evaluation import benchmark_services as services
+
+    now = 100.0
+    monkeypatch.setattr(services, "monotonic", lambda: now)
+    budget = RequestBudget(4, 2, 30)
+    assert budget.reserve() == 2
+    now = 101.9
+    with pytest.raises(services.BudgetExhausted, match="execution_budget"):
+        budget.backoff(1)
+    now = 102
+    with pytest.raises(services.BudgetExhausted, match="execution_budget"):
+        budget.reserve()
+    assert budget.requests == 1
+
+
+def test_vector_lookup_uses_one_budgeted_query_embedding(documents, monkeypatch):
+    from google import genai
+
+    class Embeddings:
+        def embed_content(self, *, model, contents, config):
+            assert model == "gemini-embedding-001"
+            assert contents == "Evidence: test query"
+            assert config.task_type == "RETRIEVAL_QUERY"
+            assert config.http_options.retry_options.attempts == 1
+            return SimpleNamespace(
+                embeddings=[SimpleNamespace(values=[0.1, 0.2])],
+                usage_metadata=SimpleNamespace(prompt_token_count=4),
+            )
+
+    monkeypatch.setattr(genai, "Client", lambda **options: SimpleNamespace(models=Embeddings()))
+    budget = RequestBudget(1, 10, 2)
+    handler = LiveServices(budget, None, documents, None)
+
+    class LocalStore:
+        def similarity_search_by_vector_with_relevance_scores(self, vector, k):
+            assert vector == [0.1, 0.2]
+            assert k == 2
+            return [(documents[0], 0.12), (documents[1], 0.23)]
+
+    handler.store = LocalStore()
+    telemetry = Telemetry({"gemini-embedding-001": {"input": 1}})
+    assert handler.retrieve("Evidence: test query", 2, telemetry)[1][1] == .23
+    measurement = telemetry.snapshot()["measurements"]
+    assert measurement["model_calls"] == 0
+    assert measurement["embedding_requests"] == 1
+    assert measurement["embedding_input_tokens"] == 4
+    assert measurement["estimated_cost_inr"] == 4 / 1_000_000
+
+
+def test_reads_and_fingerprints_existing_canonical_chroma_index(tmp_path, documents):
+    from chromadb.config import Settings
+    from langchain_chroma import Chroma
+    from evaluation.benchmark_services import COLLECTION, ExperimentMismatch
+
+    local = Chroma(
+        collection_name=COLLECTION, persist_directory=str(tmp_path),
+        client_settings=Settings(anonymized_telemetry=False, chroma_otel_granularity="none",
+                                 chroma_otel_collection_endpoint=""),
+    )
+    ids = [doc.metadata["pattern_id"] for doc in documents]
+    local._collection.add(
+        ids=ids, documents=[doc.page_content for doc in documents],
+        metadatas=[doc.metadata for doc in documents],
+        embeddings=[[1.0, float(index)] for index in range(len(ids))],
+    )
+    snapshots = []
+    handler = LiveServices(RequestBudget(0, 10, 1), tmp_path, documents, snapshots.append)
+    store = handler._open_index()
+    assert store.similarity_search_by_vector_with_relevance_scores([1.0, 0.0], k=1)[0][0].metadata["pattern_id"] == ids[0]
+    handler._open_index()
+    assert snapshots[0] == snapshots[1]
+    assert len(snapshots[0]["logical_index_sha256"]) == 64
+    assert handler.budget.requests == 0
+    local._collection.update(ids=[ids[0]], documents=["stale document"], embeddings=[[1.0, 0.0]])
+    with pytest.raises(ExperimentMismatch, match="canonical corpus"):
+        handler._open_index()
+
+
+def test_failed_only_recovery_reuses_detection_and_preserves_source(tmp_path, example, monkeypatch):
+    other = example.model_copy(update={"example_id": "T073", "text": example.text + " Other page."})
+    monkeypatch.setattr(benchmark, "load_dataset", lambda: [example, other])
+    common = ["--execute", "--include-pending", "--max-requests", "100"]
+    source = tmp_path / "source"
+    output = tmp_path / "recovery"
+
+    class ObservedFake(FakeServices):
+        def generate(self, stage, schema, prompt, telemetry):
+            result = super().generate(stage, schema, prompt, telemetry)
+            telemetry.attempts[-1].update(
+                model="gemini-2.5-flash", reported_model="gemini-3.5-flash-lite", outcome="parsed",
+            )
+            return result
+
+    class OriginalFake(ObservedFake):
+        def generate(self, stage, schema, prompt, telemetry):
+            if stage == "text_detection" and "Other page." in prompt:
+                raise RuntimeError("simulated detector failure")
+            if stage == "classification" and "ALLOWED CATEGORY IDS AND NAMES:" in prompt:
+                raise RuntimeError("simulated classifier failure")
+            return super().generate(stage, schema, prompt, telemetry)
+
+    original = benchmark._parser().parse_args([*common, "--output", str(source)])
+    config, examples, alignment = benchmark._plan(original)
+    benchmark._execute(original, config, examples, alignment, services_factory=OriginalFake)
+    before = {p.name: p.read_bytes() for p in source.glob("*.json")}
+    args = benchmark._parser().parse_args([*common, "--output", str(output), "--recover-from", str(source)])
+    source_data = benchmark.recovery_source(source, output, config, examples)
+    assert source_data[-1]["failed_checkpoints"] == 4
+
+    instances = []
+
+    def factory(*args):
+        instances.append(ObservedFake(*args))
+        return instances[-1]
+
+    result = benchmark._execute(args, config, examples, alignment, services_factory=factory, recovery=source_data)
+    assert result["checkpoints"] == 6
+    assert [row[0] for row in instances[0].calls].count("text_detection") == 1
+    assert [row[0] for row in instances[0].calls].count("classification") == 4
+    assert not (output / f"{example.example_id}-rag.json").exists()
+    assert not (output / f"detection-{example.example_id}.json").exists()
+    assert (output / f"detection-{other.example_id}.json").exists()
+    assert {p.name: p.read_bytes() for p in source.glob("*.json")} == before
+    assert json.loads((output / "run.json").read_text())["recovery"]["expected_reported_models"]["classification"] == "gemini-3.5-flash-lite"
+
+    args.resume = True
+    benchmark._execute(args, config, examples, alignment, services_factory=factory, recovery=source_data)
+    assert not instances[-1].calls
+    with pytest.raises(ValueError, match="incompatible"):
+        benchmark.recovery_source(source, output, {**config, "top_k": 2}, examples)
+
+
+@pytest.mark.parametrize("reported", ["gemini-2.5-flash", None])
+def test_recovery_refuses_other_or_unavailable_provider_model(reported, monkeypatch):
+    import langchain_google_genai
+    from evaluation.benchmark_services import ExperimentMismatch
+
+    class Chat:
+        def __init__(self, **kwargs):
+            pass
+
+        def with_structured_output(self, schema, *, include_raw):
+            return self
+
+        def invoke(self, prompt):
+            return {"raw": SimpleNamespace(response_metadata={"model_name": reported}),
+                    "parsed": {"result": True}, "parsing_error": None}
+
+    monkeypatch.setattr(langchain_google_genai, "ChatGoogleGenerativeAI", Chat)
+    budget = RequestBudget(3, 10, 1)
+    live = LiveServices(budget, None, [], None)
+    live.expected_reported_models["classification"] = "gemini-3.5-flash-lite"
+    trace = Telemetry({})
+    with pytest.raises(ExperimentMismatch, match="provider model"):
+        live.generate("classification", object, "fixture", trace)
+    assert budget.requests == 1
+    assert trace.attempts[0]["reported_model"] == reported
