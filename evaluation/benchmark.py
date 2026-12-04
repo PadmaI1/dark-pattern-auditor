@@ -270,3 +270,179 @@ def _summarize(directory, manifest, examples, traces, alignment, stop, source_de
     _write(directory / "scores.json", output)
 
 
+def _execute(args, config, examples, alignment, services_factory=LiveServices, recovery=None):
+    from legal.knowledge_base import create_legal_documents, load_patterns
+
+    directory = args.output
+    previous, previous_detections, retry_keys, source_index, provenance = recovery or ({}, {}, set(), None, None)
+    with _run_lock(directory):
+        manifest_file = directory / "run.json"
+        if args.resume:
+            if not manifest_file.is_file():
+                raise ValueError("No run manifest to resume.")
+            manifest = _read(manifest_file)
+            if manifest["configuration"] != config or manifest.get("recovery") != provenance:
+                raise ExperimentMismatch("Resume configuration differs from the original run.")
+        else:
+            if manifest_file.exists() or any(p.name != ".lock" for p in directory.iterdir()):
+                raise ValueError("Run directory is not empty. Use --resume or a new directory.")
+            manifest = {"run_id": str(uuid4()), "created_at": _utc_now(), "configuration": config}
+            if provenance:
+                manifest["recovery"] = provenance
+            _write(manifest_file, manifest)
+
+        def verify_index(index):
+            path = directory / "index.json"
+            if source_index is not None and source_index != index:
+                raise ExperimentMismatch("The local Chroma index differs from the recovery source.")
+            if path.exists() and _read(path) != index:
+                raise ExperimentMismatch("The local Chroma index changed since the first retrieval.")
+            if not path.exists():
+                _write(path, index)
+
+        budget = RequestBudget(args.max_requests, args.max_seconds, args.timeout)
+        documents = create_legal_documents(load_patterns())
+        services = services_factory(budget, config["index_directory"], documents, verify_index)
+        if provenance:
+            services.expected_reported_models = provenance["expected_reported_models"]
+        approaches = [*config["approaches"], *([ORACLE] if args.oracle else [])]
+        stop = None
+        active = None
+        incompatibility = None
+        attempt_file = directory / f"invocation-{uuid4().hex}.json"
+        journal = {"run_id": manifest["run_id"], "started_at": _utc_now(),
+                   "max_requests": args.max_requests, "max_seconds": args.max_seconds}
+        _write(attempt_file, journal)
+        try:
+            for example in examples:
+                pending = []
+                for approach in approaches:
+                    path = directory / f"{example.example_id}-{approach}.json"
+                    if path.exists():
+                        saved = _read(path)
+                        if (saved["example_id"], saved["approach"]) != (example.example_id, approach):
+                            raise ExperimentMismatch("Checkpoint identity mismatch.")
+                    elif not provenance or (example.example_id, approach) in retry_keys:
+                        pending.append((approach, path))
+                if not pending:
+                    continue
+                shared = None
+                if config["detection_mode"] == "shared":
+                    path = directory / f"detection-{example.example_id}.json"
+                    original_detection = previous_detections.get(example.example_id)
+                    if path.exists():
+                        shared = _read(path)
+                    elif original_detection is not None and original_detection["error"] is None:
+                        shared = original_detection
+                    else:
+                        budget.check()
+                        active = {"example_id": example.example_id, "stage": "shared_detection"}
+                        shared = detect(example, services, config["pricing"])
+                        shared.update(run_id=manifest["run_id"], example_id=example.example_id)
+                        shared = _sanitize(shared)
+                        _write(path, shared)
+                for approach, path in pending:
+                    active = {"example_id": example.example_id, "approach": approach}
+                    budget.check_time()
+                    old = previous.get((example.example_id, approach))
+                    cached = shared
+                    if cached is None and old is not None:
+                        former = old.get("detection")
+                        if former and not former["error"]:
+                            cached = former
+                    trace = _sanitize(audit(
+                        example, approach, services, documents, config, shared_detection=cached,
+                        alignment=alignment.get(example.example_id) if approach == ORACLE else None,
+                    ))
+                    trace["run_id"] = manifest["run_id"]
+                    if provenance:
+                        trace["recovered_from_run_id"] = provenance["source_run_id"]
+                        trace["detection_reused"] = cached is not None and cached.get("run_id") != manifest["run_id"]
+                    _write(path, trace)
+        except BudgetExhausted as error:
+            stop = str(error)
+            journal["interrupted_trace"] = _sanitize(getattr(error, "trace", None))
+        except ExperimentMismatch as error:
+            stop = "experiment_mismatch"
+            incompatibility = error
+            journal["interrupted_trace"] = _sanitize(getattr(error, "trace", None))
+        except KeyboardInterrupt:
+            stop = "interrupted"
+        finally:
+            journal.update(ended_at=_utc_now(), stopped=stop, active=active,
+                           reserved_provider_attempts=budget.requests)
+            _write(attempt_file, journal)
+
+        # Include checkpoints later in the selection even if this invocation stopped early.
+        traces = []
+        for e in examples:
+            for approach in approaches:
+                path = directory / f"{e.example_id}-{approach}.json"
+                if path.exists():
+                    traces.append(_read(path))
+                elif (e.example_id, approach) in previous:
+                    traces.append(previous[e.example_id, approach])
+        _summarize(directory, manifest, examples, traces, alignment, stop, previous_detections)
+        if incompatibility:
+            raise incompatibility
+        return {"run_id": manifest["run_id"], "selected": len(examples), "checkpoints": len(traces),
+                "stopped": stop, "scores": str(directory / "scores.json"), "provisional": config["provisional"]}
+
+
+def _parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--execute", action="store_true", help="Allow metered Gemini API requests.")
+    parser.add_argument("--split", choices=("development", "test"), default="development")
+    parser.add_argument("--confirm-test", action="store_true")
+    parser.add_argument("--modality", choices=("text", "image"))
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--include-pending", action="store_true")
+    parser.add_argument("--approach", choices=APPROACHES, action="append")
+    parser.add_argument("--detection-mode", choices=("shared", "independent"), default="shared")
+    parser.add_argument("--top-k", type=int, default=3)
+    parser.add_argument("--query-mode", choices=(QUERY_DEFAULT, "evidence_only"), default=QUERY_DEFAULT)
+    parser.add_argument("--alignment", type=Path)
+    parser.add_argument("--oracle", action="store_true")
+    parser.add_argument("--pricing", type=Path)
+    parser.add_argument("--index-directory", type=Path, default=PROJECT / "chroma_db")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--recover-from", type=Path, help="Retry only failed checkpoints from this original run.")
+    parser.add_argument("--max-requests", type=int, default=30)
+    parser.add_argument("--max-seconds", type=float, default=300)
+    parser.add_argument("--timeout", type=float, default=30)
+    return parser
+
+
+def main(argv=None):
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if not 1 <= args.top_k <= 13 or (args.limit is not None and args.limit < 1):
+        parser.error("top-k must be 1–13 and limit must be positive.")
+    if args.max_requests < 0 or any(not isfinite(n) or n <= 0 for n in (args.max_seconds, args.timeout)):
+        parser.error("Invalid request or execution budget.")
+    if args.split == "test" and (not args.confirm_test or args.top_k != 3 or args.query_mode != QUERY_DEFAULT or args.oracle):
+        parser.error("Held-out runs require --confirm-test, top-k 3, the production query mode, and no oracle.")
+    if args.oracle and not args.alignment:
+        parser.error("The reference-informed oracle requires checked element alignment.")
+    if (args.execute and args.output is None) or (args.resume and not args.execute):
+        parser.error("--execute requires --output, and --resume requires --execute.")
+    try:
+        config, examples, alignment = _plan(args)
+        recovery = recovery_source(args.recover_from, args.output, config, examples) if args.recover_from else None
+        if args.dry_run or not examples:
+            print(json.dumps({"dry_run": args.dry_run, "selected": len(examples), "configuration": config, "recovery": recovery[-1] if recovery else None,
+                              "empty_selection": "No eligible examples." if not examples else None}, indent=2))
+            return 0
+        result = _execute(args, config, examples, alignment, recovery=recovery)
+    except (OSError, ValueError) as error:
+        # Errors carry no model response, request data, or credentials in ordinary runs.
+        parser.exit(2, f"benchmark: {_sanitize(str(error))}\n")
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
