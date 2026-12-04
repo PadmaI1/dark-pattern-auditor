@@ -150,3 +150,151 @@ def test_image_benchmark_shared_detection_accepts_current_and_legacy_context(
     assert [call[0] for call in fake.calls] == ["image_detection", "classification", "deduplication"]
 
 
+@pytest.mark.parametrize("failing_stage, recorded_stage", [
+    ("text_detection", "detection"), ("classification", "classification"), ("retrieval", "retrieval"),
+])
+def test_audit_failures_are_attributed(example, documents, settings, failing_stage, recorded_stage):
+    fake = FakeServices()
+    fake.fail = failing_stage
+    trace = audit(example, "rag", fake, documents, settings)
+    assert trace["error"] == {"stage": recorded_stage, "error_type": "RuntimeError"}
+    assert trace["final"]["findings"] is None
+    assert "sensitive" not in json.dumps(trace)
+    assert trace["telemetry"]["measurements"]["model_calls"] >= 1
+
+
+def test_dedup_failure_keeps_findings(example, documents, settings):
+    fake = FakeServices()
+    fake.fail = "deduplication"
+    trace = audit(example, "all_definitions", fake, documents, settings)
+    assert trace["deduplication"]["fallback"] == "model_error"
+    assert trace["deduplication"]["error"]["stage"] == "deduplication"
+    assert trace["final"]["failure"] is None
+    assert trace["report"]["summary"]["total_findings"] == 1
+
+
+def test_oracle_requires_manual_alignment_and_is_reference_informed(example, documents, settings):
+    fake = FakeServices()
+    shared = detect(example, fake, {})
+    signature = element_fingerprint(shared["accepted"][0])
+    skipped = audit(example, ORACLE, fake, documents, settings, shared_detection=shared, alignment={"other": []})
+    assert skipped["diagnostic_skipped"] == "unaligned_detected_element"
+    assert skipped["final"] is None
+    traced = audit(example, ORACLE, fake, documents, settings, shared_detection=shared, alignment={signature: [PATTERN]})
+    assert traced["elements"][0]["oracle"]
+    assert traced["elements"][0]["legal_context"].count("Definition:") == 1
+    assert not any(c[0] == "retrieval" for c in fake.calls)
+
+
+def test_dry_run_constructs_no_live_services(capsys, monkeypatch):
+    monkeypatch.setattr(benchmark, "_execute", lambda *a: pytest.fail("dry run contacted runner"))
+    assert benchmark.main(["--dry-run"]) == 0
+    assert json.loads(capsys.readouterr().out)["selected"] == sum(
+        e.split == "development" and e.review_status == "reviewed" for e in load_dataset()
+    )
+    assert benchmark.main(["--dry-run", "--include-pending", "--modality", "image", "--limit", "1"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["selected"] == 1
+    assert data["configuration"]["provisional"]
+    assert data["configuration"]["screenshot_sha256"]
+
+
+@pytest.mark.parametrize("extra", [
+    [], ["--confirm-test", "--top-k", "2"], ["--confirm-test", "--query-mode", "evidence_only"],
+    ["--confirm-test", "--oracle"],
+])
+def test_no_accidental_held_out_tuning(extra):
+    with pytest.raises(SystemExit) as error:
+        benchmark.main(["--dry-run", "--split", "test", *extra])
+    assert error.value.code == 2
+
+
+def test_budget_resume_and_end_to_end_coverage(tmp_path, example, monkeypatch):
+    # Choose exactly one case through the normal CLI selection machinery.
+    monkeypatch.setattr(benchmark, "load_dataset", lambda: [example.model_copy(update={"split": "development"})])
+    args = benchmark._parser().parse_args([
+        "--execute", "--include-pending", "--output", str(tmp_path / "run"), "--max-requests", "3",
+    ])
+    config, examples, alignment = benchmark._plan(args)
+    first = benchmark._execute(args, config, examples, alignment, services_factory=FakeServices)
+    assert first["stopped"] == "request_budget"
+    assert first["checkpoints"] == 1
+    scores = json.loads(Path(first["scores"]).read_text())
+    assert scores["shared_detection"]["model_calls"] == 1
+    assert scores["quality"]["final"]["approaches"]["rag"]["end_to_end_exact_category_success"]["value"] == 0
+    old = (args.output / f"{example.example_id}-llm_only.json").read_bytes()
+    args.resume = True
+    args.max_requests = 10
+    resumed = benchmark._execute(args, config, examples, alignment, services_factory=FakeServices)
+    assert resumed["run_id"] == first["run_id"]
+    assert resumed["checkpoints"] == 3
+    assert (args.output / f"{example.example_id}-llm_only.json").read_bytes() == old
+    scores = json.loads(Path(resumed["scores"]).read_text())
+    assert scores["shared_detection"]["model_calls"] == 1
+    assert scores["quality"]["final"]["approaches"]["rag"]["end_to_end_exact_category_success"]["value"] == 1
+    assert scores["quality"]["raw"]["approaches"]["rag"]["overall"]["citations"]["canonical_clause_match"]["value"] == 0
+    assert scores["retrieval_rag_only"]["element"]["scored"] == 0
+    assert scores["retrieval_rag_only"]["example_coverage"]["at_k"]["1"]["recall"] == 1
+    with pytest.raises(ValueError, match="configuration differs"):
+        benchmark._execute(args, {**config, "top_k": 2}, examples, alignment, services_factory=FakeServices)
+
+
+def test_live_adapter_budgeted_retries_and_usage(monkeypatch):
+    import langchain_google_genai
+
+    class MockChat:
+        count = 0
+
+        def __init__(self, **kwargs):
+            assert kwargs["max_retries"] == 1
+            assert 0 < kwargs["timeout"] <= 2
+
+        def with_structured_output(self, schema, **kwargs):
+            assert kwargs == {"include_raw": True}
+            return self
+
+        def invoke(self, prompt):
+            self.count += 1
+            return {
+                "raw": SimpleNamespace(response_metadata={"model_name": "gemini-2.5-flash"},
+                                       usage_metadata={"input_tokens": 9, "output_tokens": 1, "total_tokens": 10}),
+                "parsed": {"mock": True} if self.count == 2 else None,
+                "parsing_error": None if self.count == 2 else ValueError("bad schema"),
+            }
+
+    monkeypatch.setattr(langchain_google_genai, "ChatGoogleGenerativeAI", MockChat)
+    budget = RequestBudget(2, 10, 2)
+    monkeypatch.setattr(budget, "backoff", lambda attempt: None)
+    telemetry = Telemetry({"gemini-2.5-flash": {"input": 1, "output": 2}})
+    handler = LiveServices(budget, None, [], None)
+    assert handler.generate("classification", object, "safe fixture", telemetry) == {"mock": True}
+    assert budget.requests == 2
+    measured = telemetry.snapshot()["measurements"]
+    assert measured["model_calls"] == 2
+    assert measured["retries"] == 1
+    assert measured["input_tokens"] == 18
+    assert measured["output_tokens"] == 2
+    assert measured["estimated_cost_inr"] == pytest.approx(22 / 1_000_000)
+
+
+def test_retrieval_diagnostics_only_score_aligned_elements(example, documents, settings):
+    t = audit(example, "rag", FakeServices(), documents, settings)
+    key = t["elements"][0]["fingerprint"]
+    scores = benchmark._example_rankings([example], [t], {example.example_id: {key: [PATTERN]}}, 3)
+    assert scores["element"]["scored"] == 1
+    assert scores["element"]["mrr"] == 1
+    assert scores["example_coverage"]["scored"] == 1
+
+
+def test_validation_error_preserves_raw_stage_trace(example, documents, settings, monkeypatch):
+    import validation.validator
+
+    def fail_validation(*args):
+        raise RuntimeError("private validation traceback")
+
+    monkeypatch.setattr(validation.validator, "validate_classification", fail_validation)
+    trace = audit(example, "llm_only", FakeServices(), documents, settings)
+    assert trace["final"]["failure"]["stage"] == "classification_validation"
+    assert trace["elements"][0]["raw_classification"]["matches"][0]["clause"] == "wrong citation"
+
+
