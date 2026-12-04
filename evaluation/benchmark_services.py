@@ -117,3 +117,119 @@ def _record_usage(row, usage, pricing):
         row["estimated_cost_inr"] = sum(rates[k] * row[f"{k}_tokens"] for k in ("input", "output")) / 1_000_000
 
 
+class LiveServices:
+    def __init__(self, budget, index_directory, documents, index_checkpoint):
+        self.budget = budget
+        self.index_directory = index_directory
+        self.documents = documents
+        self.index_checkpoint = index_checkpoint
+        self.models = {}
+        self.store = None
+        self.embedding_client = None
+        self.expected_reported_models = {}
+
+    def generate(self, stage, schema, prompt, telemetry):
+        from langchain_google_genai import ChatGoogleGenerativeAI
+        from langsmith import tracing_context
+
+        settings = CHAT_SETTINGS[stage]
+        for attempt in range(1, CHAT_ATTEMPTS + 1):
+            self.budget.check()
+            timeout = min(self.budget.request_timeout, self.budget.remaining())
+            model = self.models.get(stage) if timeout == self.budget.request_timeout else None
+            if model is None:
+                model = ChatGoogleGenerativeAI(
+                    **settings, timeout=max(0.001, timeout), max_retries=1, vertexai=False,
+                ).with_structured_output(schema, include_raw=True)
+                if timeout == self.budget.request_timeout:
+                    self.models[stage] = model
+            self.budget.reserve()
+            row = {"kind": "chat", "stage": stage, "model": settings["model"],
+                   "requested_model": settings["model"], "reported_model": None, "attempt": attempt}
+            telemetry.attempts.append(row)
+            try:
+                with tracing_context(enabled=False):
+                    response = model.invoke(prompt)
+                raw = response["raw"]
+                row.update(response_details(settings["model"], raw))
+                for warning in row.get("warnings", []):
+                    event(logging.WARNING, "model_identity_mismatch", stage=stage, **{
+                        k: v for k, v in warning.items() if k != "code"
+                    })
+                _record_usage(row, getattr(raw, "usage_metadata", None), telemetry.pricing)
+                result = parsed_response(response)
+                expected = self.expected_reported_models.get(stage)
+                reported = (row.get("reported_model") or "").removeprefix("models/")
+                if expected and reported != expected:
+                    raise ExperimentMismatch(f"Recovery provider model differs or is unavailable for {stage}.")
+                row["outcome"] = "parsed"
+                return result
+            except Exception as error:
+                row.update(outcome="error", **error_details(error))
+                if not row["retryable"] or attempt == CHAT_ATTEMPTS:
+                    raise
+                if row["retry_after_s"] is None:
+                    self.budget.backoff(attempt)
+                else:
+                    self.budget.backoff(attempt, row["retry_after_s"])
+
+    def _open_index(self):
+        from chromadb.config import Settings
+        from langchain_chroma import Chroma
+
+        if not (Path(self.index_directory) / "chroma.sqlite3").is_file():
+            raise FileNotFoundError("Build the production legal index before benchmarking RAG.")
+        store = Chroma(
+            collection_name=COLLECTION, persist_directory=str(self.index_directory),
+            create_collection_if_not_exists=False,
+            client_settings=Settings(anonymized_telemetry=False, chroma_otel_granularity="none",
+                                     chroma_otel_collection_endpoint=""),
+        )
+        rows = store.get(include=["documents", "metadatas", "embeddings"])
+        expected = {d.metadata["pattern_id"]: (d.page_content, d.metadata) for d in self.documents}
+        actual = dict(zip(rows["ids"], zip(rows["documents"], rows["metadatas"], strict=True), strict=True))
+        if actual != expected or rows["embeddings"] is None:
+            raise ExperimentMismatch("The existing legal index does not match the canonical corpus.")
+        digest = hashlib.sha256()
+        for identifier, vector in sorted(zip(rows["ids"], rows["embeddings"], strict=True)):
+            digest.update(identifier.encode())
+            digest.update(vector.tobytes())
+        # Chroma exposes this collection configuration through its collection.
+        config = store._collection.configuration_json
+        digest.update(json.dumps(config, sort_keys=True, default=str).encode())
+        self.index_checkpoint({"collection": COLLECTION, "logical_index_sha256": digest.hexdigest()})
+        return store
+
+    def retrieve(self, query, k, telemetry):
+        from google import genai
+        from google.genai.types import EmbedContentConfig, HttpOptions, HttpRetryOptions
+
+        if self.store is None:
+            self.store = self._open_index()
+        if self.embedding_client is None:
+            self.embedding_client = genai.Client(vertexai=False)
+
+        timeout = self.budget.reserve()
+        row = {"kind": "embedding", "stage": "retrieval", "model": EMBEDDING_MODEL, "attempt": 1}
+        telemetry.attempts.append(row)
+        try:
+            response = self.embedding_client.models.embed_content(
+                model=EMBEDDING_MODEL, contents=query,
+                config=EmbedContentConfig(
+                    task_type="RETRIEVAL_QUERY",
+                    http_options=HttpOptions(timeout=max(1, int(timeout * 1000)), retry_options=HttpRetryOptions(attempts=1)),
+                ),
+            )
+            usage = getattr(response, "usage_metadata", None)
+            tokens = getattr(usage, "prompt_token_count", None)
+            row["input_tokens"] = tokens if type(tokens) is int and tokens >= 0 else None
+            rates = telemetry.pricing.get(EMBEDDING_MODEL, {})
+            rate = rates.get("per_request")
+            if rate is None and row["input_tokens"] is not None and "input" in rates:
+                rate = rates["input"] * row["input_tokens"] / 1_000_000
+            row.update(outcome="embedded", estimated_cost_inr=rate)
+            vector = response.embeddings[0].values
+            return self.store.similarity_search_by_vector_with_relevance_scores(vector, k=k)
+        except Exception as error:
+            row.update(outcome="error", **error_details(error))
+            raise
