@@ -167,3 +167,106 @@ def _plan(args):
     return configuration, selected, alignment
 
 
+def _example_rankings(examples, traces, alignment, top_k):
+    """Fuse per-element rankings round-robin for descriptive example coverage."""
+    queries = []
+    by_id = {e.example_id: e for e in examples}
+    for trace in traces:
+        if trace["approach"] != "rag":
+            continue
+        example = by_id[trace["example_id"]]
+        reference = {f.pattern_id for f in example.expected_findings}
+        rankings = []
+        fingerprints = Counter(row["fingerprint"] for row in trace["elements"])
+        for element in trace["elements"]:
+            retrieval = element.get("retrieval") or {}
+            ranking = retrieval.get("ranking")
+            if ranking is None:
+                continue
+            ordered = [entry["pattern_id"] for entry in ranking]
+            rankings.append(ordered)
+            relevant = alignment.get(example.example_id, {}).get(element["fingerprint"])
+            if relevant is not None and fingerprints[element["fingerprint"]] == 1:
+                queries.append(RetrievalQuery(
+                    example_id=example.example_id, element_id=element["element_id"],
+                    ranked_pattern_ids=ordered, relevant_pattern_ids=relevant,
+                ))
+        detection_has_no_candidates = (trace.get("detection") or {}).get("accepted") == []
+        if rankings or detection_has_no_candidates:
+            fused = dict.fromkeys(
+                ranking[position] for position in range(max(map(len, rankings), default=0))
+                for ranking in rankings if position < len(ranking)
+            )
+            queries.append(RetrievalQuery(
+                example_id=example.example_id, ranked_pattern_ids=list(fused), relevant_pattern_ids=sorted(reference),
+            ))
+    scores = evaluate_retrieval(queries, ks=(1, 3, top_k))
+    scores["examples_selected"] = len(examples)
+    scores["elements_without_a_ranking"] = sum(
+        (row.get("retrieval") or {}).get("ranking") is None
+        for t in traces if t["approach"] == "rag" for row in t["elements"]
+    )
+    return scores
+
+
+def _fraction(numerator, denominator):
+    return {"numerator": numerator, "denominator": denominator,
+            "value": numerator / denominator if denominator else None}
+
+
+def _quality(examples, traces, approaches, reviewed_only):
+    result = {}
+    for view in ("raw", "final"):
+        records = [AuditPrediction.model_validate(t[view]) for t in traces if t[view] is not None]
+        scores = evaluate(examples, records, approaches=approaches, reviewed_only=reviewed_only, prediction_stage=view)
+        if view == "final":
+            expected = {e.example_id: {f.pattern_id for f in e.expected_findings} for e in examples}
+            for approach, output in scores["approaches"].items():
+                matches = sum(
+                    {f.pattern_id for f in p.findings} == expected[p.example_id]
+                    for p in records if p.approach == approach and p.findings is not None
+                )
+                coverage = output["overall"]["coverage"]
+                output["end_to_end_exact_category_success"] = _fraction(matches, coverage["eligible"])
+                output["audit_failure_rate"] = _fraction(coverage["failed"], coverage["eligible"])
+        result[view] = scores
+    return result
+
+
+def _summarize(directory, manifest, examples, traces, alignment, stop, source_detections=None):
+    config = manifest["configuration"]
+    ordinary = [t for t in traces if t["approach"] != ORACLE]
+    diagnostic = [t for t in traces if t["approach"] == ORACLE]
+    effective_detections = dict(source_detections or {})
+    effective_detections.update({p.stem.removeprefix("detection-"): _read(p)
+                                 for p in directory.glob("detection-*.json")})
+    shared = [trace["telemetry"] for trace in effective_detections.values()]
+    shared_attempts = [attempt for row in shared for attempt in row["attempts"]]
+    costs = [attempt.get("estimated_cost_inr") for attempt in shared_attempts]
+    token_coverage = {}
+    for key in ("input_tokens", "output_tokens", "total_tokens"):
+        measured = [a[key] for a in shared_attempts if a.get(key) is not None]
+        token_coverage[key] = {"observed_attempts": len(measured),
+                               "total": sum(measured) if measured and len(measured) == len(shared_attempts) else None}
+    output = {
+        "run_id": manifest["run_id"], "provisional": config["provisional"], "stopped": stop,
+        "detection_mode": config["detection_mode"], "recovery": manifest.get("recovery"),
+        "quality": _quality(examples, ordinary, config["approaches"], config["reviewed_only"]),
+        "retrieval_rag_only": _example_rankings(examples, ordinary, alignment, config["top_k"]),
+        "shared_detection": {
+            "cached_examples": len(shared), "model_calls": len(shared_attempts),
+            "retries": sum(a["attempt"] > 1 for a in shared_attempts),
+            "usage": token_coverage,
+            "elapsed_ms": sum(row["elapsed_ms"] for row in shared) if shared else None,
+            "cost_observed_attempts": sum(cost is not None for cost in costs),
+            "estimated_cost_inr": sum(costs) if costs and all(cost is not None for cost in costs) else None,
+        },
+        "oracle_reference_informed_diagnostic": (
+            {"quality": _quality(examples, diagnostic, [ORACLE], config["reviewed_only"]),
+             "skipped": dict(Counter(t["diagnostic_skipped"] for t in diagnostic if t["diagnostic_skipped"]))}
+            if config["oracle"] else None
+        ),
+    }
+    _write(directory / "scores.json", output)
+
+
