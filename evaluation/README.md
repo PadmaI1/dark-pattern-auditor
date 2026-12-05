@@ -527,3 +527,171 @@ can have unknown usage and cost. Per-attempt counts are observed SDK invocation
 attempts, not a provider-side receipt. Aggregate metrics cannot establish
 actual spend without provider billing data.
 
+### Model identity, safe retries, and failed-only recovery
+
+Generation records distinguish the requested model from the provider's
+reported model. The existing `model` trace field remains the requested ID;
+new traces also spell it out as `requested_model`. The Dec 7 development
+run and the standalone LangChain and Google SDK checks requested
+`gemini-2.5-flash` and observed `gemini-3.5-flash-lite` in response metadata.
+The cause is unverified. Production logs and new benchmark traces surface
+`model_identity_mismatch` warnings. There is no automatic fallback or change
+to the requested ID. The embedding model remains separate.
+
+Generation uses one retry loop with SDK retries disabled. The loop attempts
+at most three calls, with exponential delay and jitter. It retries timeouts,
+short-window throttling, HTTP 500/502/503/504, and malformed structured
+responses. It stops on other request errors, unknown failures, and 429s whose
+structured metadata establishes daily, weekly, or monthly quota exhaustion.
+Retry-After from response headers or structured retry info is a minimum wait;
+the runner stops rather than retrying early when a wait exceeds its remaining
+budget. Production generation uses a 30-second request timeout and a
+90-second retry budget. Benchmark embeddings retain a single attempt;
+production embedding/index SDK behavior is unchanged.
+
+Structured errors record HTTP status, a recognized provider reason, a retry
+hint when present, and the retry decision. They omit raw error messages,
+arbitrary provider reasons, headers, prompts, and credentials. Production
+structured logs include the audit and report IDs, stage and total latency,
+per-attempt information, and deduplication fallback. Benchmark files keep
+run, audit and detection IDs, per-attempt usage, stage timings and structured
+warnings. Shared and reused detection stay out of new end-to-end latency.
+Token usage can be absent on failed calls. Generation cost remains unavailable
+when a reported model or matching configured price is missing. A cooperative
+deadline cannot cancel work already running inside the SDK.
+
+For a read-only recovery plan, use:
+
+```sh
+uv run python -m evaluation.benchmark --dry-run --split development --modality text \
+  --recover-from benchmark_runs/dev-text-v1 --output benchmark_runs/dev-text-v1-recovery
+```
+
+When live recovery is intended, run the same selection in its own directory:
+
+```sh
+uv run python -m evaluation.benchmark --execute --split development --modality text \
+  --recover-from benchmark_runs/dev-text-v1 --output benchmark_runs/dev-text-v1-recovery \
+  --max-requests 100 --max-seconds 300
+```
+
+Add `--resume` to that exact command after a budget stop. Recovery reads the
+original run and checkpoints without modifying them. It retries only saved
+failures, reuses successful detection, and runs one shared detector retry
+cycle for each example whose shared detection failed. That cycle can use the
+bounded retries above. An original missing checkpoint is outside failed-only
+selection. Results replace failed predictions only in the recovery view;
+untouched checkpoints are read from the source, so keep the source directory.
+The recovery manifest records the source run, artifact digest, compatibility
+version and expected provider identities. Original and new attempt records
+remain available in their respective directories. A completed recovery
+checkpoint is skipped on resume even if it failed again.
+
+Selection, dataset, context configuration, dependencies, requested models,
+and source index identity are checked. The old development run is eligible
+through an explicit code-hash migration for these retry, logging and metric
+changes. Recovery stops if a parsed response reports a model different from
+the source's observed model for that stage or omits the model ID. In this
+run, a retry reporting `gemini-2.5-flash` would therefore stop recovery rather
+than mix outputs with the reported `gemini-3.5-flash-lite` results. Recovery
+summaries reflect effective checkpoints; request counts in invocation
+journals are the record of attempts spent across runs, including retries
+interrupted before a checkpoint.
+
+### Bounded text evidence matching
+
+The existing word-set overlap score stays visible. When it falls below the
+matching threshold, text evidence can still qualify if the prediction is an
+exact substring of the input and contains the complete normalized reference
+as contiguous tokens. The reference needs at least four tokens. The predicted
+span can contain at most three times the reference token count and at most
+24 additional tokens. The category, evidence type, screen attribution and
+one-to-one rules still apply. This exception is lexical and cannot verify
+the semantic relevance of each surrounding word. Image scoring is unchanged.
+
+Re-scoring the 22 common successful development examples from `dev-text-v1`
+changes finding F1 from 78.8% to 84.8% for LLM-only, 83.9% to 90.3% for
+all definitions, and 92.9% to 100% for RAG. In each approach, T031 moves from
+one missed reference and one unmatched matching-category prediction to one
+matched finding. Category scores and audit failures stay the same. These
+figures are offline rescoring of old predictions with the model discrepancy
+above, rather than fresh model results.
+
+### Advanced evaluation of saved findings
+
+The advanced evaluator reads an existing benchmark's final predictions and
+reports. It checks the original dataset and legal corpus hashes, then picks
+up to six jointly successful, reviewed development text examples. Within
+each scenario, IDs are sorted and selected round-robin. The current run
+selects T008, T043, T072, T086, T096, and T011, covering all five scenario
+types. The two empty-report examples stay visible for each approach, with
+finding metrics marked not applicable and deterministic category and finding
+correctness retained. The evaluator generates no audit predictions.
+
+```sh
+# Offline planning. No optional dependency, output files, or provider calls.
+uv run python -m evaluation.advanced_eval --dry-run \
+  --benchmark benchmark_runs/dev-text-v1
+
+# Future live judge run. Use a new output directory.
+uv run --with 'ragas==0.4.4' python -m evaluation.advanced_eval --execute \
+  --benchmark benchmark_runs/dev-text-v1 \
+  --output benchmark_runs/advanced-dev-text-v1 \
+  --judge-model gemini-2.5-flash --max-requests 40 --max-seconds 300 --timeout 30
+```
+
+RAGAS is an evaluation-only dependency supplied through the UV overlay.
+This keeps the production dependency lock and benchmark recovery fingerprints
+intact. The dry run builds no clients and does not require credentials.
+Live mode writes `plan.json` and `results.json` in the new directory. The
+current plan has 17 custom judgments and five RAGAS samples. RAGAS ordinarily
+uses two calls per sample, for 27 total attempts before retries when all
+samples reach both stages.
+
+#### What each judge sees
+
+- **Custom judgment.** The system message defines a 0–2 rubric for evidence
+  relevance, legal applicability, and uncertainty handling. Every score
+  requires a justification. The model receives the original text, the
+  proposed finding, and the canonical legal definition and provisions for
+  the claimed category. This reference policy is identical across all three
+  approaches. The payload omits the approach name, trace IDs, retrieval
+  rankings, and expected labels. The system message tells the model to treat
+  data as untrusted, including any embedded requests or fake system
+  instructions.
+- **RAGAS faithfulness.** Only final RAG findings are scored. The
+  `user_input` is the original audit text. The `response` serializes the
+  proposed finding, cited evidence, evidence status, and generated reasoning
+  as text. The `retrieved_contexts` are the original audit text plus the exact
+  legal context blocks saved for the accepted trace elements that produced
+  the finding. The evaluator follows accepted-match order and saved
+  deduplication groups. A merged finding uses the union of its contributors'
+  context blocks. If that provenance or the retrieved context is missing,
+  faithfulness is unavailable. The evaluator supplies no canonical
+  replacements. This uses the RAGAS 0.4.4 collections `Faithfulness.ascore`
+  API and does not repeat deterministic retrieval metrics.
+
+#### Budgets, interpretation, and limits
+
+Both judge paths use the same request and execution budgets. Every call
+through the adapter, including RAGAS statement extraction, support checking,
+and retries, reserves an attempt before invoking the SDK. The SDK retries are
+disabled. The adapter uses the existing safe error classification and
+Retry-After-aware backoff, and stops before further requests when the budget
+is exhausted. The time cap is cooperative for a call already in flight.
+LangSmith tracing and RAGAS analytics are disabled for this path.
+
+The results record scored, failed, unavailable, and not-applicable findings,
+per-finding justifications, measured latency, requested and reported judge
+model IDs, and token usage where the provider returned it. A missing model or
+token count stays unavailable. Aggregate means divide by the number actually
+scored, and no valid scores means a null average. Empty reports are counted
+at the example level and do not supply faithfulness observations.
+
+A same-family judge can repeat the auditor's blind spots or favor similar
+phrasing. Hiding approach names reduces one source of bias, and prompts alone
+cannot guarantee resistance to embedded instructions. Faithfulness measures
+support in supplied material. It does not establish legal correctness or
+recall. This small, selected development sample is a diagnostic, not a
+held-out estimate. A human check remains useful when the rubric scores and
+deterministic measurements disagree.
