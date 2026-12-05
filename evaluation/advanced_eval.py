@@ -153,3 +153,135 @@ def rag_contexts(trace):
     return mapped
 
 
+def _finding_data(finding):
+    return finding.model_dump(mode="json", exclude={"finding_id", "suggested_fix"})
+
+
+def judge_messages(text, finding, canonical):
+    # The model gets no approach, checkpoint IDs, expected labels or source rankings.
+    return [SystemMessage(content=RUBRIC), HumanMessage(content=json.dumps({
+        "source_text": text, "canonical_legal_reference": canonical, "proposed_finding": _finding_data(finding),
+    }, ensure_ascii=False))]
+
+
+def ragas_sample(text, finding, contexts):
+    response = (
+        f"Proposed finding: {finding.pattern_name} ({finding.clause}).\n"
+        f"Assessment status: {finding.evidence_status}.\n"
+        f"Evidence cited: {' | '.join(e.content for e in finding.evidence)}\n"
+        f"Reasoning: {finding.reasoning}"
+    )
+    return {"user_input": text, "response": response, "retrieved_contexts": [text, *contexts]}
+
+
+class JudgeClient:
+    """One budget and retry layer for direct and RAGAS structured calls."""
+
+    def __init__(self, model, budget):
+        self.model = model
+        self.budget = budget
+        self.clients = {}
+
+    def generate(self, stage, schema, messages, telemetry):
+        from langchain_google_genai import ChatGoogleGenerativeAI
+        from langsmith import tracing_context
+
+        for attempt in range(1, CHAT_ATTEMPTS + 1):
+            self.budget.check()
+            timeout = min(self.budget.request_timeout, self.budget.remaining())
+            cached = timeout == self.budget.request_timeout
+            client = self.clients.get(schema) if cached else None
+            if client is None:
+                client = ChatGoogleGenerativeAI(
+                    model=self.model, max_retries=1, temperature=0, timeout=max(0.001, timeout), vertexai=False,
+                ).with_structured_output(schema, include_raw=True)
+                if cached:
+                    self.clients[schema] = client
+            self.budget.reserve()
+            row = {"kind": "chat", "stage": stage, "attempt": attempt,
+                   "requested_model": self.model, "reported_model": None}
+            telemetry.attempts.append(row)
+            started = monotonic()
+            try:
+                with tracing_context(enabled=False):
+                    response = client.invoke(messages)
+                row.update(response_details(self.model, response["raw"]))
+                parsed = parsed_response(response)
+                row["outcome"] = "parsed"
+                return parsed
+            except Exception as error:
+                row.update(error_details(error), outcome="error")
+                if not row["retryable"] or attempt == CHAT_ATTEMPTS:
+                    raise
+            finally:
+                row["latency_ms"] = (monotonic() - started) * 1000
+            self.budget.backoff(attempt, row["retry_after_s"])
+
+
+def load_faithfulness():
+    # Pin the verified collections adapter interface, and disable RAGAS analytics.
+    os.environ["RAGAS_DO_NOT_TRACK"] = "true"
+    if version("ragas") != RAGAS_VERSION:
+        raise ValueError(f"Use RAGAS {RAGAS_VERSION} for this evaluator.")
+    from ragas.llms.base import InstructorBaseRagasLLM
+    from ragas.metrics.collections import Faithfulness
+
+    def score(sample, client, telemetry):
+        class Adapter(InstructorBaseRagasLLM):
+            def generate(self, prompt, response_model):
+                return client.generate("ragas_faithfulness", response_model, [
+                    SystemMessage(content=UNTRUSTED), HumanMessage(content=prompt),
+                ], telemetry)
+
+            async def agenerate(self, prompt, response_model):
+                # A sequential CLI uses the same synchronous budgeted SDK adapter.
+                return self.generate(prompt, response_model)
+
+        return asyncio.run(Faithfulness(llm=Adapter()).ascore(**sample)).value
+
+    return score
+
+
+def _run_score(call):
+    telemetry = Telemetry({})
+    try:
+        value = call(telemetry)
+        if value is None:
+            result = {"status": "unavailable", "reason": "no_faithfulness_score"}
+        else:
+            result = {"status": "scored", "value": value}
+    except BudgetExhausted as error:
+        result = {"status": "unavailable", "reason": str(error)}
+    except Exception as error:
+        result = {"status": "failed", "error": error_details(error)}
+    return {**result, "telemetry": telemetry.snapshot(end_to_end=True)}
+
+
+def _faithfulness_value(score, sample, client, telemetry):
+    value = float(score(sample, client, telemetry))
+    if not isfinite(value):
+        return None
+    if not 0 <= value <= 1:
+        raise ValueError("RAGAS score outside its expected range.")
+    return value
+
+
+def _saved_rows(examples, traces):
+    records, rows = [], []
+    for example in examples:
+        for approach in APPROACHES:
+            trace = traces[example.example_id, approach]
+            prediction = AuditPrediction.model_validate(trace["final"])
+            findings = [AuditFinding.model_validate(f) for f in trace["report"]["findings"]]
+            if (prediction.example_id, prediction.approach) != (example.example_id, approach) or [
+                PredictedFinding.model_validate(f) for f in findings
+            ] != prediction.findings:
+                raise ValueError("Saved report and final prediction disagree.")
+            if len({f.finding_id for f in findings}) != len(findings):
+                raise ValueError("Duplicate finding ID in saved report.")
+            records.append(prediction)
+            contexts = rag_contexts(trace) if approach == "rag" else {}
+            rows.append((example, approach, findings, contexts))
+    return records, rows
+
+
