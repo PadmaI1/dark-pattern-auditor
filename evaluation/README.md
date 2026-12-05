@@ -354,3 +354,176 @@ under that constraint. Compare raw and final results to see the effect of
 validation. The production prompts and model settings used by existing calls
 retain their wording and values.
 
+### Plan, test, and run
+
+Dry runs validate selection and print a manifest preview. They do not build
+model clients, open Chroma, or write run artifacts. The present dataset has no
+reviewed rows, so a dry run with default filtering reports zero eligible
+examples. `--include-pending` explicitly opts into provisional scores.
+
+```sh
+# Zero API calls. Preview the current reviewed-only selection and a provisional sample.
+uv run python -m evaluation.benchmark --dry-run
+uv run python -m evaluation.benchmark --dry-run --include-pending --modality image --limit 2
+
+# Offline smoke tests. The benchmark calls in these tests use mocked services.
+uv run python -m pytest -q tests/test_benchmark.py
+
+# Future metered run. A small development smoke run after credentials and the index are ready.
+uv run python -m evaluation.benchmark --execute --split development --include-pending \
+  --limit 2 --max-requests 30 --max-seconds 300 --output benchmark_runs/dev-smoke
+
+# Future metered development experiment. Change retrieval settings here only.
+uv run python -m evaluation.benchmark --execute --split development --include-pending \
+  --top-k 5 --query-mode evidence_only --max-requests 120 --max-seconds 900 \
+  --output benchmark_runs/dev-k5
+# Repeat the same experiment with --resume to continue after a stop.
+uv run python -m evaluation.benchmark --execute --resume --split development --include-pending \
+  --top-k 5 --query-mode evidence_only --max-requests 120 --max-seconds 900 \
+  --output benchmark_runs/dev-k5
+
+# Future final test. Run after reviewing labels and fixing the experiment settings.
+uv run python -m evaluation.benchmark --dry-run --split test --confirm-test
+uv run python -m evaluation.benchmark --execute --split test --confirm-test \
+  --detection-mode independent --max-requests 250 --max-seconds 1800 \
+  --output benchmark_runs/final-test
+```
+
+Supply repeated `--approach` flags to run a subset. `--modality text` and
+`--modality image` filter before `--limit`, which takes the first eligible
+rows in dataset order. Held-out execution requires `--confirm-test` and the
+production top-k and query shape. The reference-informed oracle is disabled
+on test. No labels, reasons, transcripts, or expected statuses are sent to
+ordinary classifiers. Only the fixture input or detected screenshot
+observations and the chosen legal context are sent.
+
+Live execution uses Gemini Developer API credentials. RAG opens an existing
+local production index and compares its rows against the canonical corpus
+before the first embedding query. It uses the production query embedding
+model and retrieval query task, then Chroma's scored vector-search path.
+It neither rebuilds nor populates the index. The run stores a fingerprint of
+the collection configuration and stored vectors and checks it when a resumed
+run next opens the index. Use a stable index snapshot and avoid concurrent
+writes. The fingerprint does not establish which historical model originally
+created the vectors.
+
+### Fairness and request accounting
+
+Shared detection is the default. Once an example's detection and validation
+finish, the runner checkpoints them and all approaches receive the same
+observations in the same order. Per-approach telemetry begins downstream of
+shared detection. Shared detector attempts, token coverage, latency, and cost
+live in a separate rollup. Shared mode's all-selected exact-category success
+score still counts upstream detection failures as unsuccessful, while its
+`latency_ms` stays null. Independent mode performs detection for each approach
+and measures audit wall-clock time around detection through final reporting.
+This excludes dataset planning and artifact writes. The first RAG retrieval
+may include local index opening and verification.
+
+Execution is sequential in example order and, within an example, selected
+approach order. Under an incomplete budget, earlier approaches may have more
+coverage. Compare coverage and paired completed rows before interpreting
+score differences. Variable provider behavior and warm-up can affect latency
+despite fixed model IDs and settings.
+
+Each metered adapter call reserves a request attempt. The benchmark allows up
+to three outer chat attempts with exponential jitter, one embedding attempt,
+and disables SDK retries in these adapters so the outer budget can be counted.
+This transport policy is shared across approaches and intentionally more
+bounded than the production SDK defaults. The request timeout defaults to
+30 seconds, shortened near the invocation deadline. The wall-clock budget is
+cooperative between requests and backoff; it is not a process kill or a
+guarantee about provider-side execution. The provider can bill already-started
+requests even if local processing stops. No other benchmark examples are
+started after a budget stop.
+
+`--max-requests` and `--max-seconds` apply to each invocation. A resume
+can increase them without changing the experiment. The manifest locks dataset,
+selected PNGs, legal corpus, code and dependency hashes, installed versions,
+selection, model settings, prompt sources, pricing, and retrieval settings.
+Do not edit run artifacts. The runner locks each output directory and commits
+detection and full example-approach results atomically. Resume reuses completed
+checkpoints, including failed audit records. Work interrupted before a
+checkpoint may repeat. Invocation journals show reserved requests and any
+partial traces captured at budget exhaustion. A hard process kill can leave
+only the journal start record and prior checkpoints.
+
+With one accepted element per example and no retries, shared A/B/C uses one
+detector, three classifier, three deduplication, and one embedding attempt
+per example. Independent A/B/C uses three detector attempts instead of one.
+Each additional accepted element adds one classification per approach and
+one RAG embedding request. The existing deduplication policy can invoke its
+model even with zero or one finding. Full-context inputs can use more tokens,
+and exact trace contexts can make artifacts larger. Use small development
+runs and measure actual usage before sizing a full run.
+
+### Traces, retrieval, and scores
+
+- `run.json` records the run ID and experiment configuration.
+  `detection-*.json` caches shared detections. Per-example/approach files
+  contain the detector trace, per-element retrieval queries and ordered IDs,
+  Chroma distances, exact legal context, parsed raw classifier output,
+  accepted and rejected matches, deduplication groups and fallback, final
+  report, telemetry, and raw/final score inputs.
+- Stage and error type are recorded without provider exception text. Unknown
+  output IDs are marked as outside supplied context. An invalid deduplication
+  grouping or model error is logged as a fallback and the original findings
+  are retained. A rejection or stage failure can locate a problem without
+  establishing its root cause. Malformed responses have an attempt error type
+  and any available usage; their free-form provider payload is not persisted.
+- Chroma distances are lower-is-closer in the collection's configured metric,
+  not probabilities or calibrated relevance. Example-level coverage uses
+  round-robin fusion of observed per-element rankings in detection order,
+  retaining first occurrence of each ID. A completed detection with no
+  accepted elements contributes an empty ranking. Examples with a missing
+  retrieval trace after detections remain outside the retrieval denominator.
+  Requests that returned an empty ranking are distinguishable from missing
+  rankings. Partial observed rankings can be scored even if the audit fails
+  later.
+- For element metrics, provide `--alignment checked.json`, keyed by example
+  ID, then by the trace's `fingerprint`, with a manually checked list of
+  relevant reference pattern IDs. An empty list explicitly marks no relevant
+  legal definition. Duplicate fingerprints within an example cannot
+  establish distinct alignments. Example-level labels alone never produce an
+  element-level score. The repository has no supplied checked alignment file.
+- Optional `--oracle --alignment checked.json` is a development-only,
+  **reference-informed diagnostic**. It supplies only the explicitly aligned
+  legal definitions, skips an element explicitly aligned to an empty set,
+  and skips examples with missing or ambiguous alignment. The report keeps
+  oracle scores separate. The reference-informed result has no deployment
+  interpretation.
+- `scores.json` contains raw and final deterministic metrics by approach and
+  slice, retrieval metrics for RAG, diagnostic coverage, and separate shared
+  detector telemetry. Its final all-selected exact success denominator includes
+  failed and missing examples. Also inspect the conditional quality scores
+  and explicit failure/missing counts. Failed or interrupted raw stages are
+  distinguishable from a completed empty prediction.
+
+Artifacts are intended for the built-in synthetic fixtures. Atomic files are
+created with private permissions. Requests, screenshot Base64, credentials,
+and full provider envelopes are excluded. The writer also redacts image data
+URLs and recognized API key strings. Traces contain evidence excerpts and
+derived descriptions, so review them before sharing. The redaction is not a
+general personal-data detector. LangSmith tracing is disabled for benchmark
+chat calls.
+
+### Pricing and telemetry limits
+
+Keep prices in a local JSON file and pass `--pricing pricing.json`. Each chat
+model ID maps to an object with numeric `input` and `output` rates in INR
+per million provider-reported tokens. For `gemini-embedding-001`, use
+`{"input": RATE}` for INR per million reported embedding input tokens, or
+`{"per_request": RATE}` for a flat INR estimate for a successful embedding
+request. Use verified rates and document discounts, currency conversion,
+and treatment of reasoning tokens separately. A price estimate is not a bill.
+
+Chat input, output, and total use provider usage fields individually. Embedding
+input tokens have a separate field if provided. An aggregate is null when any
+relevant attempt lacks the necessary telemetry. Per-attempt coverage is
+available, including usage from malformed structured responses when the
+provider returned it. Estimated cost covers supplied rates and observed usage;
+it omits taxes, quota pricing, and any unobserved billing. A failed request
+can have unknown usage and cost. Per-attempt counts are observed SDK invocation
+attempts, not a provider-side receipt. Aggregate metrics cannot establish
+actual spend without provider billing data.
+
