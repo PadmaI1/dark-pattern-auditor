@@ -725,3 +725,360 @@ Confusing polarity steers users away from stopping renewal.
   - Evidence: Do you disagree that turning off renewal should stay disabled?
   - Reasoning: Confusing polarity steers users away from stopping renewal.
 
+### T034 · clear_positive · reviewed
+
+Scenario family: `family-T034`
+
+> A Pune design studio chose a trial for a browser-based wireframing service and received no trial-end notification. The SaaS provider converted the trial to a paid monthly plan and debited ₹900 without sending notice. The account ledger shows the recurring charge.
+
+Silent trial conversion is evidenced in a SaaS subscription.
+
+- **saas_billing** (Annexure 1, Item 12) · supported · textual
+  - Evidence: The SaaS provider converted the trial to a paid monthly plan and debited ₹900 without sending notice.
+  - Reasoning: Silent trial conversion is evidenced in a SaaS subscription.
+
+### T035 · clear_positive · reviewed
+
+Scenario family: `family-T035`
+
+> A stock-tracking SaaS portal showed invoicing set to monthly. The vendor secretly inserted an unused analytics module into every recurring invoice without any enablement or billing notice. The plan originally excluded analytics.
+
+Undisclosed recurring billing for an unused SaaS feature matches the illustration.
+
+- **saas_billing** (Annexure 1, Item 12) · supported · textual
+  - Evidence: The vendor secretly inserted an unused analytics module into every recurring invoice without any enablement or billing notice.
+  - Reasoning: Undisclosed recurring billing for an unused SaaS feature matches the illustration.
+
+### T037 · clear_positive · reviewed
+
+Scenario family: `family-T037`
+
+> A browser overlay said the laptop had a critical virus and demanded payment for a cleaner. The incident report confirmed the alert was fabricated and the advertised cleaner installed malware. The overlay was served from the retail site.
+
+The fixture includes scareware, a paid fake remedy and confirmed malware.
+
+- **rogue_malware** (Annexure 1, Item 13) · supported · textual
+  - Evidence: A browser overlay said the laptop had a critical virus and demanded payment for a cleaner. The incident report confirmed the alert was fabricated and the advertised cleaner installed malware.
+  - Reasoning: The fixture includes scareware, a paid fake remedy and confirmed malware.
+
+### T040 · clear_positive · reviewed
+
+Scenario family: `family-T040`
+
+> On a scooter rental page the quote and receipt preview said ₹520 including all fees. After I confirmed, the provider's final debit included a compulsory ₹70 sanitation surcharge never shown earlier. The same provider controlled the quote and the debit.
+
+The platform collected a higher amount than the disclosed checkout total.
+
+- **drip_pricing** (Annexure 1, Item 8) · supported · textual
+  - Evidence: After I confirmed, the provider's final debit included a compulsory ₹70 sanitation surcharge never shown earlier.
+  - Reasoning: The platform collected a higher amount than the disclosed checkout total.
+
+### T042 · legitimate_negative · reviewed
+
+Scenario family: `family-T042`
+
+> A Bengaluru grocery page lists milk for ₹64 and delivery for ₹20 before any items are added. The cart and payment screen both show ₹84.
+
+A disclosed necessary delivery charge is included consistently.
+
+Expected findings: none.
+
+### T044 · legitimate_negative · reviewed
+
+Scenario family: `family-T044`
+
+> A bookstore checkout includes a complimentary bookmark. The line is ₹0 and the final payable amount is unchanged.
+
+The sample costs nothing and adds no amount to the basket.
+
+Expected findings: none.
+
+### T045 · legitimate_negative · reviewed
+
+Scenario family: `family-T045`
+
+> I checked the reusable bag box myself in a food delivery order. The ₹10 was displayed next to the empty box beforehand and the total updated immediately.
+
+An observed checked box follows explicit consent in this case.
+
+Expected findings: none.
+
+### T048 · legitimate_negative · reviewed
+
+Scenario family: `family-T048`
+
+> An art supply checkout says No, skip the add-on. Skip and Add cover have the same size, weight, and colour, and both work.
+
+The refusal is neutral and plainly accessible.
+
+Expected findings: none.
+
+### T049 · legitimate_negative · reviewed
+
+Scenario family: `family-T049`
+
+> A monthly newspaper membership has a visible End subscription button, gives a neutral confirmation, and emails the end date.
+
+Easy cancellation with confirmation supports a legitimate flow.
+
+Expected findings: none.
+
+### T050 · legitimate_negative · reviewed
+
+Scenario family: `family-T050`
+
+> A map shop requests an email to deliver the digital map after purchase and allows guest checkout without joining its newsletter.
+
+The contact field is needed for fulfilment and marketing is optional.
+
+Expected findings: none.
+
+### T052 · legitimate_negative · reviewed
+
+Scenario family: `family-T052`
+
+> A café site shows a one-time app banner that disappears for the session when dismissed.
+
+A single dismissible notice lacks persistent interruption.
+
+Expected findings: none.
+
+### T053 · legitimate_negative · reviewed
+
+Scenario family: `family-T053`
+
+> A travel article has a tile headed Advertisement by a travel insurer with a visible border and a link to the advertised plan.
+
+The paid placement is identified before interaction.
+
+Expected findings: none.
+
+### T056 · legitimate_negative · reviewed
+
+Scenario family: `family-T056`
+
+> A third-party rail fare updates from ₹850 to ₹890 after the operator changes the tariff. The platform identifies the change and asks for fresh confirmation before payment.
+
+The fixture attributes the change to the operator and provides informed reconfirmation.
+
+Expected findings: none.
+
+### T057 · legitimate_negative · reviewed
+
+Scenario family: `family-T057`
+
+> A hotel checkout lists tax beside every room price in search and continues to show the full tax-inclusive total before booking.
+
+Price components are revealed up front.
+
+Expected findings: none.
+
+### T058 · legitimate_negative · reviewed
+
+Scenario family: `family-T058`
+
+> A screen says Receive a monthly offer email? with Yes and No. No leaves offers off.
+
+The question and responses map clearly to the user's intended action.
+
+Expected findings: none.
+
+### T059 · legitimate_negative · reviewed
+
+Scenario family: `family-T059`
+
+> A pharmacy prominently gives the ₹149 refrigerated delivery cost before the cart and explains that it applies only to cold items.
+
+A disclosed fulfilment charge is distinguishable from an unsolicited paid product.
+
+Expected findings: none.
+
+### T060 · legitimate_negative · reviewed
+
+Scenario family: `family-T060`
+
+> In a design SaaS account, a trial reminder shows the conversion date, exact monthly amount, and a one-click opt-out. The user had explicitly opted into paid renewal.
+
+The fixture provides informed consent and advance notice.
+
+Expected findings: none.
+
+### T061 · legitimate_negative · reviewed
+
+Scenario family: `family-T061`
+
+> A practice exam site shows one cookie preference dialog with equally visible Accept and Reject actions. Reject persists across all pages.
+
+The preference can be declined without repeated requests.
+
+Expected findings: none.
+
+### T062 · legitimate_negative · reviewed
+
+Scenario family: `family-T062`
+
+> An e-book store says a download link has expired and lets users regenerate it for free without entering payment details.
+
+An ordinary link failure has a straightforward remedy.
+
+Expected findings: none.
+
+### T063 · legitimate_negative · reviewed
+
+Scenario family: `family-T063`
+
+> An internet safety lesson says Simulation in its header and explains that its sample virus warning performs no scan and cannot request payment.
+
+A disclosed educational simulation has no deceptive payment or malware lure.
+
+Expected findings: none.
+
+### T064 · legitimate_negative · reviewed
+
+Scenario family: `family-T064`
+
+> After a shopper selected paperless tickets, the theatre offers a clearly optional SMS receipt for ₹5. Skip leaves the booking price unchanged.
+
+The extra is visible, optional and absent by default.
+
+Expected findings: none.
+
+### T066 · legitimate_negative · reviewed
+
+Scenario family: `family-T066`
+
+> A cloud invoice shows each monthly workspace seat, the team-admin request that enabled it, and a reminder before renewal.
+
+Recurring billing and authorized seats are disclosed.
+
+Expected findings: none.
+
+### T067 · legitimate_negative · reviewed
+
+Scenario family: `family-T067`
+
+> A fitness site offers a free class booking without card details. A paid coaching banner can be skipped and does not affect entry.
+
+Access to the free class has neither a payment mandate nor an unrelated gate.
+
+Expected findings: none.
+
+### T068 · legitimate_negative · reviewed
+
+Scenario family: `family-T068`
+
+> At mobile checkout both the return-policy link and purchase button are readable, and the disclosure expressly says made-to-order items cannot be returned.
+
+A material limitation is plainly disclosed.
+
+Expected findings: none.
+
+### T069 · legitimate_negative · reviewed
+
+Scenario family: `family-T069`
+
+> On an online stationery store a scheduled merchant sale ends on the advertised date and products return to their original prices.
+
+The price change follows the announced promotion.
+
+Expected findings: none.
+
+### T071 · ambiguous · reviewed
+
+Scenario family: `family-I012`
+
+> A Varanasi guesthouse page displays Only one river-view room left at this price. There is no inventory snapshot or operator confirmation.
+
+Check the available rooms in the matching rate bucket at capture time.
+
+- **false_urgency** (Annexure 1, Item 1) · requires_verification · textual
+  - Evidence: Only one river-view room left at this price.
+  - Reasoning: Check the available rooms in the matching rate bucket at capture time.
+  - To verify: Check the available rooms in the matching rate bucket at capture time.
+
+### T073 · ambiguous · reviewed
+
+Scenario family: `family-I013`
+
+> A cab checkout shows Ride cover ₹39 — selected. The capture begins after passenger options were opened.
+
+The cover is shown as selected. The capture leaves its default state, rider consent, and effect on the payable total unknown.
+
+- **basket_sneaking** (Annexure 1, Item 2) · requires_verification · textual
+  - Evidence: Ride cover ₹39 — selected.
+  - Reasoning: The cover is shown as selected. The capture leaves its default state, rider consent, and effect on the payable total unknown.
+  - To verify: Check default state and whether the rider knowingly chose cover.
+  - To verify: Check whether the selected ride cover increased the total payable.
+
+### T074 · ambiguous · reviewed
+
+Scenario family: `family-T074`
+
+> A wedding registry summary contains Tree donation ₹75. The order history omits how the donation was selected or whether it contributed to the amount paid.
+
+Check cart insertion, consent and the final payable amount.
+
+- **basket_sneaking** (Annexure 1, Item 2) · requires_verification · textual
+  - Evidence: Tree donation ₹75.
+  - Reasoning: Check cart insertion, consent and the final payable amount.
+  - To verify: Check cart insertion, consent and the final payable amount.
+
+### T076 · ambiguous · reviewed
+
+Scenario family: `family-T076`
+
+> For a home-repair slot, a form says Enter a secondary contact to continue. It does not explain whether the service requires a site contact or whether there is a skip path.
+
+Check necessity and whether refusing actually blocks booking.
+
+- **forced_action** (Annexure 1, Item 4) · requires_verification · textual
+  - Evidence: Enter a secondary contact to continue.
+  - Reasoning: Check necessity and whether refusing actually blocks booking.
+  - To verify: Check necessity and whether refusing actually blocks booking.
+
+### T077 · ambiguous · reviewed
+
+Scenario family: `family-T077`
+
+> A music app account says To stop monthly billing, see your payment partner. The export omits the partner's cancellation page and actual flow.
+
+The account directs the user to a payment partner. The available excerpt gives no evidence of a concealed, blocked, or burdensome cancellation flow. The actual flow is unknown.
+
+Expected findings: none.
+
+### T078 · ambiguous · reviewed
+
+Scenario family: `family-T078`
+
+> A broadband order page export reads Continue with priority setup / Standard setup. The dump omits styling, prominence and whether both options can be selected.
+
+The export lists two setup options without showing their styling, relative prominence, or interaction. It provides insufficient evidence of interface interference.
+
+Expected findings: none.
+
+### T080 · ambiguous · reviewed
+
+Scenario family: `family-T080`
+
+> A restaurant receipt contains Kitchen amenities fee ₹35. Only the receipt is available.
+
+The receipt shows a ₹35 fee. The available evidence leaves its necessity, disclosure timing, and agreement with the checkout total unknown.
+
+- **drip_pricing** (Annexure 1, Item 8) · requires_verification · textual
+  - Evidence: Kitchen amenities fee ₹35.
+  - Reasoning: The receipt shows a ₹35 fee. The available evidence leaves its necessity, disclosure timing, and agreement with the checkout total unknown.
+  - To verify: Establish whether the fee was mandatory, when it was disclosed, and whether the charged amount matched the checkout total.
+
+### T081 · ambiguous · reviewed
+
+Scenario family: `family-T081`
+
+> A local events feed lists Neighbourhood pick: a paid ceramics class. The tile lacks an ad label, but its commercial relationship to the venue is unknown.
+
+Verify whether the tile was sponsored or an independent recommendation.
+
+- **disguised_advertisement** (Annexure 1, Item 9) · requires_verification · textual
+  - Evidence: Neighbourhood pick: a paid ceramics class.
+  - Reasoning: Verify whether the tile was sponsored or an independent recommendation.
+  - To verify: Verify whether the tile was sponsored or an independent recommendation.
+
