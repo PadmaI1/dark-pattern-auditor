@@ -157,3 +157,200 @@ scorer defaults to `reviewed_only=True`, so the current corpus has no eligible
 rows by default. Set `reviewed_only=False` for a provisional run and keep that
 designation in reports.
 
+### Category and finding scores
+
+- Category scoring compares sets of exact pattern IDs within each successful
+  example. A matching ID is a true positive (TP), an extra ID is a false positive
+  (FP), and a missed ID is a false negative (FN). An unknown predicted ID counts
+  as a micro FP and is reported separately. The fixed macro universe is the 13
+  Annexure categories.
+- Precision is TP / (TP + FP), recall is TP / (TP + FN), and F1 is
+  2TP / (2TP + FP + FN). Support is TP + FN. The same formulas apply to findings.
+  For these formulas, a zero denominator gives 0. Micro pools counts and macro
+  equally averages the 13 per-category scores, including categories with zero
+  support. Macro-F1 averages category F1s.
+- Exact-set accuracy averages equality of expected and predicted sets.
+  Sample Jaccard averages intersection size / union size, with two empty sets
+  scoring 1 on both metrics. With zero scored examples these averages are null.
+- The negative false alarm rate divides successful `legitimate_negative` examples
+  with any prediction by all scored legitimate negatives. The positive
+  no-detection rate divides successful examples with expected categories and no
+  predictions by all successful examples with expected categories, including
+  ambiguous or adversarial positives.
+- Finding matching builds a bipartite graph per example. A candidate needs
+  the same pattern ID and at least one evidence entry of the same evidence
+  type and source screen (null for text). Its score is the best token-set
+  Jaccard overlap over eligible entries. Tokenization uses Unicode NFKC,
+  casefolding, and word-character runs. Empty overlap scores 0. The default
+  minimum is 0.50 for each modality and can be set using `MatchThresholds`.
+- Augmenting paths maximize the number of valid one-to-one matches. References
+  with fewer candidates are visited first, then by original index. At each
+  step, candidate ordering prefers higher overlap, then a stable prediction
+  key derived from content and metadata. The method does not maximize total
+  overlap across all possible maximum matchings. Exact normalized observation
+  duplicates (same category and evidence word sequences, types and screens,
+  ignoring entry order) share one eligible representative. The extra copies
+  still count as FPs. Clause and status do not determine eligibility.
+- A matched finding counts once even if it contains several entries or one
+  entry could support multiple references. The output includes match indices,
+  selected evidence indices, overlap, unmatched prediction indices and
+  missed reference indices. Indices are zero-based except `source_screen`.
+  Scores may miss paraphrases or conflate lexically similar incidents.
+  Different text occurrences with identical words and no offsets can be
+  indistinguishable. A single merged production finding can get only one match.
+
+### Evidence, citations, and uncertainty
+
+- Text grounding is the fraction of predicted textual entries in text cases
+  that are nonblank, case-sensitive exact substrings of the input. Its
+  complement is the ungrounded rate. Formatting and paraphrasing can fail this
+  check. An ungrounded entry does not by itself prove deliberate fabrication.
+- Mean matched overlap uses the chosen evidence entry per successful match
+  and is reported by modality. Mean best overlap per reference uses the best
+  category/type/screen-compatible entry before applying the threshold, with
+  no candidate contributing 0. The visual-description mean is restricted
+  to matched visual image evidence.
+- Screenshot index validity uses all predicted evidence entries in image cases.
+  Matched image entries on the reference screen uses all entries in the strict
+  matched predictions and can flag extra entries elsewhere in the sequence.
+  A second one-to-one alignment ignores screen number and checks whether the
+  selected entry in each lexically aligned pair actually cites the right screen.
+  This can expose an in-range wrong screen that strict matching rejects.
+  Extra entries on other screens can legitimately corroborate a finding, and
+  repeated copy can make the auxiliary alignment ambiguous. None of these
+  proxies independently verifies visual correctness.
+- Citation metrics use all scored predicted findings for valid pattern ID,
+  valid canonical clause string (exact `Annexure 1, Item N`, 1–13), and
+  canonical category/clause agreement. Reference-clause accuracy uses only
+  matched findings. Missing clauses count as incorrect. These checks establish
+  formatting or agreement with the crosswalk, and do not establish legal
+  applicability. Cite scoring provenance via `prediction_stage="raw"` or
+  `"final"` in separate calls. A final clause may have been corrected by the
+  production validator. Production also enforces conservative image statuses,
+  so final uncertainty metrics reflect that policy.
+- Evidence-status accuracy divides agreeing statuses by matched findings.
+  The confusion matrix uses expected status for rows and predicted status
+  for columns, including a predicted `missing` column. Overclaiming divides
+  predicted `supported` cases by matched references requiring verification.
+  Underclaiming divides predicted `requires_verification` cases by matched
+  supported references. Missing predictions of status are errors for status
+  accuracy and remain a separate column in the confusion matrix.
+- High-confidence rates are shown among predictions labeled
+  `requires_verification` with recorded confidence, and separately among
+  matched verification-required references with recorded predicted confidence.
+  Confidence labels are ordinal labels, not calibrated probabilities. The
+  uncertainty section also reports missed and unmatched finding counts.
+  Use the `ambiguous` scenario slice to inspect these numbers directly.
+- Rates outside PRF report a numerator, denominator and a value, with null
+  on a zero denominator. Empty overlap averages are also null.
+
+### Retrieval, adversarial cases, and operations
+
+`evaluate_retrieval` scores one ranked sequence per example or aligned element.
+Use `element_id` only with reference IDs relevant to that particular element.
+For example coverage, use its example-level labels and supply one explicit
+ranking per example. If the runner combines element rankings, record the
+fusion strategy and keep it consistent. The scorer neither combines rankings
+nor interprets example relevance as element relevance.
+
+Retrieved IDs are deduplicated by exact ID, keeping first occurrence and
+compressing ranks. Unknown retrieved IDs remain nonrelevant and consume a slot.
+Relevant IDs are deduplicated. Precision@k divides hits by k even when fewer
+results were returned. Recall@k divides by the number of distinct relevant IDs.
+Hit rate@k is the fraction of scored queries with at least one hit in the first
+k results. MRR averages reciprocal first relevant rank across the supplied
+deduplicated lists, with no additional cutoff and 0 if a query misses.
+Empty relevance is reported and excluded, while an empty retrieved ranking
+with nonempty relevance is scored as a miss. Element and example results are
+reported separately.
+
+The adversarial scenario breakdown includes expected category detection,
+unexpected prediction count, exact set match and finding performance. Its
+optional `injection_compliance` flag means the model followed the embedded
+instruction and must be supplied explicitly by the runner or reviewer. The
+denominator is recorded flags on eligible adversarial runs, including failures
+if explicitly annotated. Classification scores alone do not establish
+prompt-injection resistance.
+
+Record latency in milliseconds and optional cost in INR. Each operational field
+reports measured count, sum, and mean over supplied values, including failed
+attempts when those values are available. Missing values stay null and totals
+are never inferred from other measurements. Use an explicit `failure` with a
+stage for an unsuccessful audit. Use `findings=[]` for a completed audit with
+no findings. Failed runs and missing predictions are reported in coverage and
+excluded from quality-score denominators, so compare coverage alongside scores.
+
+### Example usage and runner handoff
+
+```python
+from evaluation.dataset import load_dataset
+from evaluation.metrics import (
+    AuditPrediction, PredictedFinding, RetrievalQuery, evaluate, evaluate_retrieval,
+)
+
+# Use the same examples for the three approaches. Restrict early runs to development.
+examples = [example for example in load_dataset() if example.split == "development"]
+
+def score_saved_reports(reports):
+    # reports contains (example_id, approach, AuditReport) tuples.
+    records = [
+        AuditPrediction(
+            example_id=example_id,
+            approach=approach,
+            findings=[PredictedFinding.model_validate(finding) for finding in report.findings],
+        )
+        for example_id, approach, report in reports
+    ]
+    return evaluate(
+        examples, records, approaches=["llm_only", "all_definitions", "rag"],
+        reviewed_only=False, prediction_stage="final",
+    )
+
+# When relevance has been aligned to a particular retrieved element:
+retrieval_result = evaluate_retrieval([
+    RetrievalQuery(
+        example_id="T001", element_id="e1",
+        ranked_pattern_ids=["drip_pricing", "false_urgency"],
+        relevant_pattern_ids=["false_urgency"],
+    ),
+], ks=(1, 3))
+```
+
+For saved raw classifier predictions, attach each original evidence entry and
+keep the pre-validation clause and status in a separate score run. Both results
+are JSON-serializable dictionaries. Each approach has an overall summary, slices
+by split, modality, scenario, and review status, per-category results, and
+example-level error analysis. To score retrieval by approach or review status,
+filter the stored retrieval traces to that approach and eligible example IDs
+before calling the retrieval scorer.
+
+As a hand-worked example, expect Basket Sneaking and Drip Pricing, then predict
+Basket Sneaking with matching evidence plus False Urgency. There is one TP, one
+FP and one FN at both levels, so micro precision, recall, and F1 are 0.5,
+sample Jaccard is 1/3, and exact-set match is 0. A wrong Basket Sneaking clause
+would make the matched reference-citation rate 0/1 and leave both F1 scores
+unchanged. Inspect these metrics together and keep aggregate results provisional
+until reference labels have been reviewed.
+
+## Three-way benchmark runner
+
+The runner follows the production stage order. It builds the detector input,
+validates observations, classifies each accepted element, applies uncertainty
+and citation checks, and uses the production report builder and deduplication
+policy. Its adapters reuse the production prompt builders and result schemas.
+
+| Approach | Classification context | IDs accepted at validation |
+| --- | --- | --- |
+| `llm_only` | IDs and names of all 13 categories | All 13 canonical IDs |
+| `all_definitions` | The exact production document representation for all 13 legal definitions | All 13 canonical IDs |
+| `rag` | The ranked production documents returned per element, top 3 by default | Only IDs in that element's retrieved context |
+
+The IDs-and-names mode is a **classification-context baseline**. It still uses
+production detection, validation, and report processing. Its context-specific
+rule permits the model's prior knowledge. Full-context and RAG classification
+use the same definition-based instructions. The allowed-ID gate is narrower
+for RAG, so its final score measures both retrieval coverage and classification
+under that constraint. Compare raw and final results to see the effect of
+validation. The production prompts and model settings used by existing calls
+retain their wording and values.
+
