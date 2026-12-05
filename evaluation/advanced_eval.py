@@ -285,3 +285,141 @@ def _saved_rows(examples, traces):
     return records, rows
 
 
+def _aggregate(rows):
+    output = {}
+    for approach in APPROACHES:
+        relevant = [row for row in rows if row["approach"] == approach]
+        findings = [f for row in relevant for f in row["findings"]]
+        metrics = {}
+        for metric in ("judge", "faithfulness"):
+            applicable = [f[metric] for f in findings if f[metric]["status"] != "not_applicable"]
+            values = [entry["value"] for entry in applicable if entry["status"] == "scored"]
+            averages = ({key: mean(value[key]["score"] for value in values) for key in CRITERIA}
+                        if metric == "judge" and values else mean(values) if values else None)
+            metrics[metric] = {
+                "eligible_findings": len(applicable), "scored": len(values),
+                "failed": sum(e["status"] == "failed" for e in applicable),
+                "unavailable": sum(e["status"] == "unavailable" for e in applicable),
+                "not_applicable_findings": len(findings) - len(applicable),
+                "mean": averages, "mean_denominator": len(values),
+            }
+        output[approach] = {"examples": len(relevant), "empty_examples": sum(not r["findings"] for r in relevant),
+                            "findings": len(findings), **metrics}
+    return output
+
+
+def evaluate_saved(rows, client, faithfulness, canonical):
+    results = []
+    for example, approach, findings, contexts in rows:
+        row = {"example_id": example.example_id, "approach": approach, "findings": [],
+               "finding_metrics": "applicable" if findings else "not_applicable_empty_findings"}
+        results.append(row)
+        for finding in findings:
+            legal = canonical.get(finding.pattern_id)
+            judge = (_run_score(lambda t: client.generate(
+                "custom_judge", FindingJudgment, judge_messages(example.text, finding, legal), t,
+            ).model_dump()) if legal else {"status": "unavailable", "reason": "canonical_definition_missing"})
+
+            if approach != "rag":
+                faithful = {"status": "not_applicable", "reason": "not_rag"}
+            elif not contexts.get(finding.finding_id):
+                faithful = {"status": "unavailable", "reason": "retrieved_context_provenance_missing"}
+            else:
+                sample = ragas_sample(example.text, finding, contexts[finding.finding_id])
+                faithful = _run_score(lambda t: _faithfulness_value(faithfulness, sample, client, t))
+            row["findings"].append({"finding_id": finding.finding_id, "pattern_id": finding.pattern_id,
+                                    "judge": judge, "faithfulness": faithful})
+    attempts = [a for row in results for f in row["findings"] for metric in ("judge", "faithfulness")
+                for a in f[metric].get("telemetry", {}).get("attempts", [])]
+    return {
+        "examples": results, "aggregates": _aggregate(results), "provider_attempts": client.budget.requests,
+        "reported_judge_models": dict(Counter(a["reported_model"] for a in attempts if a.get("reported_model"))),
+        "attempts_without_reported_model": sum(not a.get("reported_model") for a in attempts),
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--execute", action="store_true", help="Opt in to metered judge calls only.")
+    parser.add_argument("--benchmark", type=Path, default=Path("benchmark_runs/dev-text-v1"))
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--judge-model", default=CLASSIFICATION["model"])
+    parser.add_argument("--max-requests", type=int, default=40)
+    parser.add_argument("--max-seconds", type=float, default=300)
+    parser.add_argument("--timeout", type=float, default=30)
+    args = parser.parse_args(argv)
+    if args.max_requests < 1 or any(not isfinite(x) or x <= 0 for x in (args.max_seconds, args.timeout)):
+        parser.error("Budgets and timeout must be positive and finite.")
+    if args.execute and not args.output:
+        parser.error("--execute requires a new --output directory.")
+    if args.output:
+        source, destination = args.benchmark.resolve(), args.output.resolve()
+        if destination.is_relative_to(source) or source.is_relative_to(destination):
+            parser.error("Output must be separate from the benchmark directory.")
+
+    try:
+        manifest, examples, traces = _load_saved(args.benchmark)
+        records, rows = _saved_rows(examples, traces)
+        legal = {item["id"]: {key: item[key] for key in ("name", "clause", "definition", "additional_provisions",
+                                                       "illustrations")}
+                 for item in yaml.safe_load(GUIDELINES.read_text(encoding="utf-8"))}
+        # Keep deterministic correctness for all selected examples, including empty reports.
+        deterministic = evaluate(examples, records, approaches=APPROACHES)
+        planned = [
+            {"example_id": e.example_id, "scenario": e.primary_scenario, "approach": a,
+             "findings": len(f), "custom_judge": sum(x.pattern_id in legal for x in f),
+             "ragas_faithfulness": len(c), "ragas_missing_context": len(f) - len(c) if a == "rag" else 0,
+             "finding_metrics": "applicable" if f else "not_applicable_empty_findings"}
+            for e, a, f, c in rows
+        ]
+        judge_count = sum(x["custom_judge"] for x in planned)
+        ragas_count = sum(x["ragas_faithfulness"] for x in planned)
+        expected = {e.example_id: {f.pattern_id for f in e.expected_findings} for e in examples}
+        plan = {
+            "source_run_id": manifest["run_id"], "source_directory": str(args.benchmark.resolve()),
+            "dataset_sha256": manifest["configuration"]["dataset_sha256"],
+            "legal_corpus_sha256": manifest["configuration"]["legal_corpus_sha256"],
+            "requested_judge_model": args.judge_model, "ragas_version_required": RAGAS_VERSION,
+            "requested_examples": SAMPLE_SIZE, "selected_examples": [e.example_id for e in examples],
+            "evaluations": planned, "planned_custom_judge": judge_count, "planned_ragas": ragas_count,
+            "planned_attempts_without_retries": judge_count + 2 * ragas_count,
+            "max_requests": args.max_requests, "max_seconds": args.max_seconds, "timeout": args.timeout,
+            "deterministic": {a: {"categories": v["overall"]["categories"], "findings": v["overall"]["findings"],
+                                  "per_example_exact_category_match": {
+                                      e: set(f["pattern_id"] for f in result["prediction"]["findings"])
+                                      == expected[e]
+                                      for e, result in v["examples"].items()
+                                  }} for a, v in deterministic["approaches"].items()}
+           ,
+        }
+        if args.dry_run:
+            print(json.dumps(plan, indent=2, allow_nan=False))
+            return 0
+        if not examples:
+            raise ValueError("No jointly successful reviewed development text examples.")
+        try:
+            faithfulness = load_faithfulness()
+        except ImportError:
+            raise ValueError(f"RAGAS is unavailable. Run with uv run --with ragas=={RAGAS_VERSION}.") from None
+        args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        plan["evaluation_id"] = str(uuid4())
+        _write(args.output / "plan.json", plan)
+        from dotenv import load_dotenv
+
+        load_dotenv()
+        client = JudgeClient(args.judge_model, RequestBudget(args.max_requests, args.max_seconds, args.timeout))
+        results = evaluate_saved(rows, client, faithfulness, legal)
+        results["evaluation_id"] = plan["evaluation_id"]
+        results["source_run_id"] = plan["source_run_id"]
+        results["requested_judge_model"] = args.judge_model
+        _write(args.output / "results.json", _sanitize(results))
+        print(json.dumps({"output": str(args.output), "provider_attempts": results["provider_attempts"]}))
+        return 0
+    except (OSError, ValueError) as error:
+        parser.exit(2, f"advanced evaluation: {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
