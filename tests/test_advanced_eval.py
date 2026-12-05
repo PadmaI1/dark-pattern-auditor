@@ -115,3 +115,111 @@ def test_saved_rag_uses_exact_contributing_context_and_blind_judge(benchmark_row
     assert rag_contexts(trace) == {}
 
 
+def test_empty_findings_failures_and_missing_context_have_explicit_denominators(benchmark_rows):
+    example, _, findings, _ = next(row for row in benchmark_rows if row[1] == "rag" and row[2])
+
+    class FailingJudge:
+        budget = SimpleNamespace(requests=0)
+
+        def generate(self, *args):
+            raise TimeoutError("private error contents")
+
+    rows = [(example, "llm_only", [], {}), (example, "rag", findings, {})]
+    results = evaluate_saved(rows, FailingJudge(), lambda *_: pytest.fail("Missing context"), {
+        finding.pattern_id: {"definition": "canonical"} for finding in findings
+    })
+    assert results["examples"][0]["finding_metrics"] == "not_applicable_empty_findings"
+    assert results["aggregates"]["llm_only"]["faithfulness"]["mean"] is None
+    assert results["aggregates"]["rag"]["judge"]["failed"] == len(findings)
+    assert results["aggregates"]["rag"]["judge"]["mean_denominator"] == 0
+    assert results["aggregates"]["rag"]["faithfulness"]["unavailable"] == len(findings)
+    assert "private error" not in json.dumps(results)
+
+
+def test_dry_run_includes_negative_and_adversarial_cases(benchmark_source, capsys, monkeypatch):
+    monkeypatch.setattr("evaluation.advanced_eval.load_faithfulness",
+                        lambda: pytest.fail("Dry run loaded a judge"))
+    assert main(["--dry-run", "--benchmark", str(benchmark_source)]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["selected_examples"] == ["T008", "T043", "T072", "T086", "T096", "T011"]
+    # Four nonempty examples per approach, plus the second multi-label
+    # finding in each non-RAG checkpoint.
+    assert plan["planned_custom_judge"] == 14 and plan["planned_ragas"] == 4
+    assert plan["planned_attempts_without_retries"] == 22
+    assert [row["example_id"] for row in plan["evaluations"]
+            if row["approach"] == "rag" and row["finding_metrics"] == "not_applicable_empty_findings"
+            ] == ["T043", "T096"]
+    assert plan["deterministic"]["rag"]["per_example_exact_category_match"]["T043"] is True
+
+
+def test_budget_covers_retries_and_next_internal_call(monkeypatch):
+    import langchain_google_genai
+
+    class FakeChat:
+        def __init__(self, **settings):
+            assert settings["max_retries"] == 1
+
+        def with_structured_output(self, schema, **settings):
+            return self
+
+        def invoke(self, messages):
+            raise TimeoutError("offline mock")
+
+    monkeypatch.setattr(langchain_google_genai, "ChatGoogleGenerativeAI", FakeChat)
+    monkeypatch.setattr("evaluation.benchmark_services.sleep", lambda delay: None)
+    budget = RequestBudget(2, 60, 2)
+    client = JudgeClient("gemini-2.5-flash", budget)
+    telemetry = Telemetry({})
+    from evaluation.benchmark_services import BudgetExhausted
+
+    with pytest.raises(BudgetExhausted, match="request_budget"):
+        client.generate("ragas_faithfulness", FindingJudgment, [], telemetry)
+    with pytest.raises(BudgetExhausted, match="request_budget"):
+        client.generate("custom_judge", FindingJudgment, [], telemetry)
+    assert budget.requests == 2
+    assert [row["attempt"] for row in telemetry.attempts] == [1, 2]
+    assert all(row["error_category"] == "timeout" for row in telemetry.attempts)
+
+
+def test_live_ragas_api_with_faked_provider(monkeypatch):
+    """Exercise both real RAGAS stages when its optional dependency is installed."""
+    import importlib.util
+
+    if importlib.util.find_spec("ragas") is None:
+        pytest.skip("RAGAS is an optional evaluation dependency.")
+    scorer = load_faithfulness()
+    import langchain_google_genai
+
+    classes = []
+
+    class FakeChat:
+        def __init__(self, **settings):
+            pass
+
+        def with_structured_output(self, schema, **settings):
+            self.schema = schema
+            return self
+
+        def invoke(self, messages):
+            name = self.schema.__name__
+            classes.append(name)
+            entries = ["The sky is blue."] if name == "StatementGeneratorOutput" else [
+                {"statement": "The sky is blue.", "reason": "The source says so.", "verdict": 1}
+            ]
+            return {"raw": SimpleNamespace(response_metadata={"model_name": "gemini-2.5-flash"},
+                                           usage_metadata={"output_tokens": 4}),
+                    "parsing_error": None, "parsed": self.schema.model_validate({"statements": entries})}
+
+    monkeypatch.setattr(langchain_google_genai, "ChatGoogleGenerativeAI", FakeChat)
+    sample = {"user_input": "The sky is blue.", "response": "The sky is blue.",
+              "retrieved_contexts": ["The sky is blue."]}
+    budget = RequestBudget(2, 30, 3)
+    assert scorer(sample, JudgeClient("gemini-2.5-flash", budget), Telemetry({})) == 1.0
+    assert classes == ["StatementGeneratorOutput", "NLIStatementOutput"]
+    assert budget.requests == 2
+    from evaluation.benchmark_services import BudgetExhausted
+
+    limited = RequestBudget(1, 30, 3)
+    with pytest.raises(BudgetExhausted, match="request_budget"):
+        scorer(sample, JudgeClient("gemini-2.5-flash", limited), Telemetry({}))
+    assert limited.requests == 1
